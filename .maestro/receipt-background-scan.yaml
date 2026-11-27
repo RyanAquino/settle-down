@@ -1,0 +1,34 @@
+appId: com.ryan.aquino.settledown
+name: Wait on a background scan and find its result in the inbox
+# Preset: success. The fixture scan is queued, then processing, for a few seconds.
+# Native builds cannot receive push, so the waiting screen never offers Notify me.
+---
+- launchApp:
+    permissions:
+      all: allow
+- tapOn:
+    id: pick-receipt
+- extendedWaitUntil:
+    visible:
+      id: PXGGridLayout-Info
+      index: 0
+    timeout: 30000
+- tapOn:
+    id: PXGGridLayout-Info
+    index: 0
+- extendedWaitUntil:
+    visible: Reading receipt
+    timeout: 15000
+- assertVisible: You can lock your phone or scan another
+- assertVisible:
+    id: scan-another-receipt
+- assertNotVisible: Notify me.*
+- takeScreenshot: reading-receipt
+- extendedWaitUntil:
+    visible: CI Receipt Shop
+    timeout: 30000
+- tapOn: Save for later
+- assertVisible: Ready, CI Receipt Shop
+- takeScreenshot: ready-in-inbox
+- tapOn: Ready, CI Receipt Shop
+- assertVisible: Cranberry juice

@@ -16,5 +16,7 @@ name: Scan one library photo with camera and library access denied
 - tapOn:
     id: PXGGridLayout-Info
     index: 0
-- assertVisible: CI Receipt Shop
+- extendedWaitUntil:
+    visible: CI Receipt Shop
+    timeout: 30000
 - takeScreenshot: scanned-with-permissions-denied

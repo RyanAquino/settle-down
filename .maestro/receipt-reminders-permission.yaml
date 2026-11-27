@@ -10,10 +10,12 @@ name: Enable notifications in Settings and skip missed reminders
 - assertVisible: 'You.re offline'
 - tapOn: OK
 - assertVisible: Enable reminders
-- tapOn: Scan receipt, Receipt photo
-- assertVisible: CI Receipt Shop
+- tapOn: Uploading, Receipt photo
+- extendedWaitUntil:
+    visible: CI Receipt Shop
+    timeout: 30000
 - tapOn: Save for later
-- assertVisible: Continue split, CI Receipt Shop
+- assertVisible: Ready, CI Receipt Shop
 - assertVisible: Enable reminders
 - tapOn:
     id: verify-age-receipt
@@ -105,7 +107,7 @@ name: Enable notifications in Settings and skip missed reminders
     stopApp: false
     permissions:
       camera: allow
-- assertVisible: Continue split, CI Receipt Shop
+- assertVisible: Ready, CI Receipt Shop
 - assertVisible:
     id: verify-receipt-reminder
 - tapOn:
@@ -117,7 +119,7 @@ name: Enable notifications in Settings and skip missed reminders
     id: verify-close-schedule
 - tapOn:
     id: verify-receipt-reminder
-- tapOn: Continue split, CI Receipt Shop
+- tapOn: Ready, CI Receipt Shop
 - extendedWaitUntil:
     visible: Suppressed 1 receipt including this receipt
     timeout: 20000
@@ -128,8 +130,8 @@ name: Enable notifications in Settings and skip missed reminders
     id: verify-offline-reminder-photo
 - assertVisible: 'You.re offline'
 - tapOn: OK
-- assertVisible: Continue split, CI Receipt Shop
-- assertVisible: Scan receipt, Receipt photo
+- assertVisible: Ready, CI Receipt Shop
+- assertVisible: Uploading, Receipt photo
 - tapOn:
     id: verify-read-schedule
 - assertVisible: 'Elapsed requests: 1'
