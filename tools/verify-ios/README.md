@@ -133,10 +133,9 @@ Real OCR and real Settle Up integration are never exercised.
 
 ## Fixtures and evidence
 
-The fixture service implements the app's existing receipt, groups, members, and
-transaction endpoints. It supplies a fixed-date receipt with line totals (including
-one quantity-two item), JPY/TWD/HKD groups, and synthetic Alex/Sam members. Presets:
-`success`, `receipt-adjustments`, `receipt-review`, `missing-discount`, `upload-error`, `groups-error`, `no-groups`, `users-error`, `sync-error`, `out-of-order-members`.
+The fixture service implements the app's receipt, background scan, push token, groups, members, and transaction endpoints.
+It supplies a fixed-date receipt with line totals (including one quantity-two item), JPY/TWD/HKD groups, and synthetic Alex/Sam members.
+Presets: `success`, `missing-discount`, `receipt-adjustments`, `receipt-review`, `upload-error`, `scan-mismatch-once`, `scan-mismatch`, `scan-unreadable-once`, `scan-unreadable`, `scan-failed-once`, `scan-failed`, `scan-expired-once`, `scan-slow`, `groups-error`, `no-groups`, `users-error`, `out-of-order-members`, `sync-error`.
 
 The `receipt-adjustments` preset serves the six-item Sugi Pharmacy receipt as the
 backend returns it: two 15% item discounts, an 8% discount on the four items
@@ -192,6 +191,39 @@ The evidence artifact contains `report.md`, `result.json`, `test-plan.md`,
 screenshots, replay JUnit/logs, agent/tool-call logs, backend requests, PR context,
 and tool versions. Build logs are a separate artifact. Missing evidence remains
 explicit. The full archive remains available alongside the inline previews.
+
+### Background receipt scans
+
+Builds with background scans upload each photo with `PUT /api/v1/receipts/scans/{scan_id}` and poll `GET` on the same path, as they do against the backend.
+The upload is multipart, with the photo in `file` and `captured_at` in ISO 8601 with a UTC offset, which every answer returns exactly as sent.
+Every scan and push token request needs an `X-Installation-Id` UUID header, and the scan ID must be a UUID; otherwise the fixture answers 422.
+Scans belong to the installation that uploaded them, so another installation's scan answers 404.
+
+An accepted scan answers 202 and stays `queued` for 1 s, then `processing` until 4 s after the upload, then ends with its preset's outcome.
+`scan-slow` keeps a scan `processing` until 15 s after the upload, long enough to tap **Scan another** or open the inbox while it is still reading.
+The app polls with a backoff of up to 10 s, so wait for a result with `extendedWaitUntil` and a timeout of up to 30000 ms.
+Tests pass `scanTimings` and `now` to `startFixtures` to step through these states without waiting.
+
+| Preset                                    | Scan outcome                                                                                                                    |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `receipt-review`                          | `needs_review` with the Sugi review receipt                                                                                     |
+| `scan-mismatch`, `scan-mismatch-once`     | `needs_review` with the CI receipt read as 410: every cost is 0 and the **Discounts & points** card reports 110 unaccounted for |
+| `scan-unreadable`, `scan-unreadable-once` | `unreadable`, with no receipt                                                                                                   |
+| `scan-failed`, `scan-failed-once`         | `failed`, with no receipt                                                                                                       |
+| `scan-expired-once`                       | The first scan answers 404 once processing ends, as an expired scan does                                                        |
+| `upload-error`                            | Every new upload answers 503 with `Retry-After: 30`                                                                             |
+| Every other preset                        | `ready` with the receipt `POST /receipt-items/` returns for it                                                                  |
+
+A `-once` preset applies its outcome to the first scan each installation uploads after a reset, and later scans end `ready` with the CI receipt.
+Replays, refused uploads and other installations do not count.
+A replay with the same photo answers 200 with the current state, and different bytes under a known ID answer 409.
+`DELETE` always answers 204 and leaves a tombstone, so later requests for that scan answer 410 until the next reset.
+`PUT /api/v1/receipts/push-token` checks `expo_push_token` against `^Expo(nent)?PushToken\[[^\]\s]+\]$` with a 255-character cap and answers 204, and so does `DELETE`.
+The fixture sends no push notification.
+Fixture requests record the installation ID, `captured_at` and the push token body, so a flow can check what the app sent.
+
+`POST /api/v1/receipts/receipt-items/` keeps serving older bundles with the same presets.
+There, `scan-unreadable` and `scan-failed` answer 500 (only for the first upload with their `-once` presets), `scan-mismatch` keeps its 410 receipt in the legacy shape, and `scan-expired-once` and `scan-slow` return the CI receipt.
 
 ### Receipt reminders
 

@@ -125,9 +125,12 @@ For changes to inconsistent-scan recovery, exercise scan-mismatch early. Import
 the seeded photo, verify the retake UI and its photo, then tap Retake photo and
 assert the camera returns. With scan-mismatch-once, successful retry reaches the
 same receipt details as success, so use that journey to test changed details UI.
-Check the fixture requests for both uploads. On the pinned iOS picker the seeded
-photo has appeared as id PXGGridLayout-Info at index 0. Inspect the picker if
-that selector fails.
+Check the fixture requests for both uploads.
+Builds that upload through the background scan routes (PUT /api/v1/receipts/scans/{id} in fixture_requests) show the retake UI for scan-unreadable and recover with scan-unreadable-once instead.
+With scan-mismatch, those builds open the receipt details for review.
+get_context describes every scan preset and how long a scan reads.
+On the pinned iOS picker the seeded photo has appeared as id PXGGridLayout-Info at index 0.
+Inspect the picker if that selector fails.
 
 Fixture data and supported error presets are in get_context. Use fixture_requests
 to inspect request payloads when relevant. Real OCR and Settle Up are not running.

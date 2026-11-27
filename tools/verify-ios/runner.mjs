@@ -18,7 +18,7 @@ import {
   validateFlow,
   verdict,
 } from './policy.mjs';
-import { startFixtures, receipt, groups, members } from './fixtures.mjs';
+import { startFixtures, receipt, groups, members, SCAN_TIMINGS } from './fixtures.mjs';
 import { receiptPng } from './receipt-image.mjs';
 import { cleanEnv, run as runCommand, resetScenario, stopProcess } from './process.mjs';
 
@@ -212,6 +212,9 @@ async function main() {
               'out-of-order-members starts CI Japan with Alex, Sam and Lee for three-way splits. To verify clearing assignments and ignoring stale members in one flow, assign an item and payer in Japan. Select CI Taiwan (its users request waits), then CI Hong Kong. Hong Kong returns only Alex, then Taiwan returns only Sam. Assert Alex remains selectable and Sam absent after the switch. Hong Kong requires an overlapping Taiwan request.',
               'scan-mismatch-once returns HTTP 200 with the wrong total (410) on the first valid upload after a reset. Subsequent uploads return the reconciled receipt (330).',
               'scan-mismatch returns the same HTTP 200 receipt with the wrong total (410) on every valid upload.',
+              `Builds with background scans upload with PUT /api/v1/receipts/scans/{id} (multipart file and captured_at, X-Installation-Id header) and poll GET on that path. An accepted scan answers 202, stays queued for ${SCAN_TIMINGS.queuedMs / 1000} s, is processing until ${(SCAN_TIMINGS.queuedMs + SCAN_TIMINGS.processingMs) / 1000} s after the upload, then ends with its preset's outcome. scan-slow stays processing until ${(SCAN_TIMINGS.queuedMs + SCAN_TIMINGS.slowProcessingMs) / 1000} s, long enough to leave the waiting screen and find the scan still reading; the app polls with a backoff of up to 10 s, so wait for a result with extendedWaitUntil.`,
+              'Scan outcomes: receipt-review ends needs_review with the Sugi review receipt. scan-mismatch ends needs_review with the CI receipt read as 410: every cost is 0 and the Discounts & points card reports 110 unaccounted for. scan-unreadable ends unreadable and scan-failed ends failed, with no receipt. scan-expired-once answers 404 for the first scan once processing ends, as an expired scan does. A -once preset applies to the first scan each installation uploads after a reset; later scans end ready with the CI receipt. upload-error answers every new upload with 503 and Retry-After: 30. Every other preset, including success, missing-discount and receipt-adjustments, ends ready with the receipt that POST /receipt-items/ returns.',
+              'A scan replay with the same photo answers 200 with its current state. DELETE answers 204 and later requests for that scan answer 410. PUT and DELETE /api/v1/receipts/push-token answer 204 and send no push. POST /receipt-items/ still serves older bundles, answering 500 for unreadable and failed scans.',
             ].join(' '),
           },
         },
