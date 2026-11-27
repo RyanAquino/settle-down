@@ -155,12 +155,14 @@ The “Pinch to zoom” hint stays visible and the zoom buttons are absent. Use 
 flash firing in bright and dim light on a physical device.
 [Camera flash replay](../../.maestro/camera-flash-modes.yaml)
 
-For the receipt inbox offline case, use the `success` fixture and tap **Import offline photo**
-(`verify-import-offline`) on the camera screen. Pick the seeded photo. A `CI_E2E=1` build
-supplies a disconnected NetInfo result for that import only. Assert **You’re offline**,
-dismiss the alert, and assert **Scan receipt, Receipt photo** in the inbox. The import should reach the inbox without a prompt to save to Photos. No receipt upload
-should appear in the fixture requests until you open the queued photo. Tap it and assert
-the receipt details to verify recovery. The regular library button uses device connectivity.
+For the receipt inbox offline case, use the `success` fixture and tap **Import offline photo** (`verify-import-offline`) on the camera screen.
+Pick the seeded photo.
+A `CI_E2E=1` build supplies a disconnected NetInfo result for that import only.
+Assert **You’re offline**, dismiss the alert, and assert **Uploading, Receipt photo** in the inbox.
+The import should reach the inbox without a prompt to save to Photos.
+Verification builds keep that photo in the inbox until it is opened, so no receipt upload should appear in the fixture requests until you open the queued photo.
+Tap it and wait for the receipt details to verify recovery.
+The regular library button uses device connectivity.
 [Offline inbox replay](../../.maestro/receipt-inbox-offline.yaml) contains the Maestro assertions.
 
 To verify recovery when a capture cannot be saved, start with a fresh inbox and the
