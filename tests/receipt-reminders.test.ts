@@ -339,3 +339,18 @@ test.each([
 ])('ignores an unrelated or malformed notification payload', (data) =>
   expect(parseReceiptReminder(data)).toBeNull(),
 );
+
+test('a saved photo the scan could not finish asks for the next step', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const elapsed = () => pending.get('receipt-reminder:elapsed:' + draft.id)?.content.body;
+  for (const [status, body] of [
+    ['unreadable', 'Couldn’t read your saved receipt. Retake the photo?'],
+    ['failed', 'Couldn’t finish scanning your saved receipt. Try again?'],
+    ['processing', 'Ready to scan your saved receipt?'],
+  ] as const) {
+    saveDraft({ ...draft, scan: { ...draft.scan!, status } });
+    await syncReceiptReminders();
+    expect(elapsed()).toBe(body);
+    expect(pending.get(morningId)?.content.body).toBe(body);
+  }
+});

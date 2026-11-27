@@ -5,11 +5,11 @@ import * as Notifications from 'expo-notifications';
 import { AndroidImportance, IosAuthorizationStatus } from 'expo-notifications';
 import { AppState, Platform } from 'react-native';
 import { z } from 'zod';
+import { easProjectId } from '@/utils/eas-project';
 import { listDrafts, readDraft, type ReceiptDraft } from '@/utils/receipt-inbox';
 import { nextMorningDate } from '@/utils/receipt-morning';
 
 const channelId = 'receipt-reminders';
-const easProject = z.object({ projectId: z.uuid() });
 const threeHours = 3 * 60 * 60 * 1000;
 const native = () => Platform.OS === 'ios' || Platform.OS === 'android';
 const promptMarker = () => new File(Paths.document, 'receipt-reminder-permission-requested');
@@ -90,9 +90,15 @@ function reminderContent(drafts: ReceiptDraft[], morningDate?: string, scheduled
   if (drafts.length > 1) {
     body = `${drafts.length} saved receipts are waiting in your inbox.`;
   } else {
-    const { receipt, edits } = drafts[0];
+    const { receipt, edits, scan } = drafts[0];
     if (!receipt) {
-      body = 'Ready to scan your saved receipt?';
+      // A photo still uploading or being read opens its result once it is in.
+      body =
+        scan?.status === 'unreadable'
+          ? 'Couldn’t read your saved receipt. Retake the photo?'
+          : scan?.status === 'failed'
+            ? 'Couldn’t finish scanning your saved receipt. Try again?'
+            : 'Ready to scan your saved receipt?';
     } else {
       const count = receipt.receipt_items.filter(
         (item) => !edits?.assignments[item.item_order],
@@ -259,12 +265,7 @@ async function reconcile() {
   // Expo Go shares a notification center between the personal and organization projects.
   const expoGo = isRunningInExpoGo();
   let prefix = 'receipt-reminder:';
-  if (expoGo) {
-    const projectId =
-      Constants.easConfig?.projectId ??
-      easProject.parse(Constants.expoConfig?.extra?.eas).projectId;
-    prefix += projectId + ':';
-  }
+  if (expoGo) prefix += easProjectId() + ':';
   const enabled = (await getReceiptReminderPermission()) === 'enabled';
   const pending = (await Notifications.getAllScheduledNotificationsAsync()).filter((request) =>
     request.identifier.startsWith(prefix),
