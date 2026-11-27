@@ -4,12 +4,15 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 
 import { startReceiptReminders } from '@/utils/receipt-reminder-lifecycle';
+import { startScanSync } from '@/utils/scan-sync';
 
 export default function RootLayout() {
   const ready = Boolean(useRootNavigationState()?.key);
   useEffect(() => {
     if (ready) return startReceiptReminders((href) => router.navigate(href));
   }, [ready]);
+  // Uploads waiting photos and picks up finished scans from launch on.
+  useEffect(() => startScanSync(), []);
 
   return (
     <SafeAreaProvider>

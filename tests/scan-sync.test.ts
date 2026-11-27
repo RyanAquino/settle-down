@@ -1,0 +1,506 @@
+import { uuid } from 'expo';
+import { randomUUID } from 'node:crypto';
+import { AppState, type AppStateStatus } from 'react-native';
+import NetInfo, { type NetInfoState } from '@react-native-community/netinfo';
+import {
+  createPhotoDraft,
+  draftPhotoUri,
+  listDrafts,
+  localTimestamp,
+  readDraft,
+  removeDraft,
+  saveDraft,
+  type ReceiptDraft,
+} from '@/utils/receipt-inbox';
+import { receiptSchema } from '@/utils/receipt';
+import { pendingScanDeletes } from '@/utils/scan-deletes';
+import { retakeScan, retryScan, startScanSync, syncScans, uploadScan } from '@/utils/scan-sync';
+import { File, Paths, samplePhoto, setupInboxFiles } from './support/inbox-files';
+
+const mockExtra: { verifyOfflineImport?: boolean } = {};
+jest.mock('expo-constants', () => ({
+  __esModule: true,
+  default: {
+    get expoConfig() {
+      return { extra: mockExtra };
+    },
+  },
+}));
+jest.mock('expo-file-system', () =>
+  jest.requireActual<typeof import('./support/inbox-files')>('./support/inbox-files'),
+);
+jest.mock('@react-native-community/netinfo', () => ({
+  __esModule: true,
+  default: { addEventListener: jest.fn(), fetch: jest.fn() },
+}));
+
+const receipt = {
+  receipt_items: [
+    { english_name: 'Tea', japanese_name: '茶', item_order: 1, cost: 100, quantity: 1 },
+  ],
+  en_shop_name: 'Market',
+  jp_shop_name: '市場',
+  tax_percentage: 0,
+  total_amount: 100,
+  receipt_date: '2026-11-28T05:05:09Z',
+};
+
+// A backend that keeps scans the way the real one does, answering each route
+// unless a test scripts its next answer or holds it.
+type Scan = { status: string; capturedAt: string; photo: string };
+type Answer = { status: number; body?: unknown; headers?: Record<string, string> };
+type Route = 'PUT' | 'GET' | 'DELETE';
+const server = {
+  scans: new Map<string, Scan>(),
+  deleted: new Set<string>(),
+  log: [] as string[],
+  scripted: [] as { route: Route; answer: Answer | Promise<Answer> }[],
+  times: [] as number[],
+};
+const scanOut = (id: string, scan: Scan) => ({
+  scan_id: id,
+  status: scan.status,
+  captured_at: scan.capturedAt,
+  receipt: scan.status === 'ready' || scan.status === 'needs_review' ? receipt : null,
+});
+function answerRoute(route: Route, id: string, photo: string, capturedAt: string): Answer {
+  const scan = server.scans.get(id);
+  if (route === 'DELETE') {
+    server.scans.delete(id);
+    server.deleted.add(id);
+    return { status: 204 };
+  }
+  if (server.deleted.has(id)) return { status: 410 };
+  if (route === 'GET') return scan ? { status: 200, body: scanOut(id, scan) } : { status: 404 };
+  if (scan)
+    return scan.photo === photo ? { status: 200, body: scanOut(id, scan) } : { status: 409 };
+  const created = { status: 'queued', capturedAt, photo };
+  server.scans.set(id, created);
+  return { status: 202, body: scanOut(id, created) };
+}
+function script(route: Route, answer: Answer | Promise<Answer>) {
+  server.scripted.push({ route, answer });
+}
+function hold(route: Route) {
+  let release!: (answer: Answer) => void;
+  script(route, new Promise<Answer>((resolve) => (release = resolve)));
+  return release;
+}
+const finish = (id: string, status: string) => {
+  const scan = server.scans.get(id);
+  if (!scan) throw new Error(`No scan ${id}`);
+  scan.status = status;
+};
+const requests = (route?: Route) =>
+  server.log.filter((entry) => !route || entry.startsWith(route + ' '));
+
+let appStateListener: (state: AppStateStatus) => void = () => {};
+let networkListener: (state: NetInfoState) => void = () => {};
+let stop: () => void = () => {};
+const goOnline = (isConnected: boolean | null) => networkListener({ isConnected } as NetInfoState);
+const settle = () => jest.advanceTimersByTimeAsync(0);
+
+setupInboxFiles();
+beforeEach(() => {
+  jest.useFakeTimers({ now: new Date('2026-11-28T05:00:00Z') });
+  jest.spyOn(uuid, 'v4').mockImplementation(randomUUID);
+  delete mockExtra.verifyOfflineImport;
+  server.scans.clear();
+  server.deleted.clear();
+  server.log.length = 0;
+  server.scripted.length = 0;
+  server.times.length = 0;
+  AppState.currentState = 'active';
+  jest.spyOn(AppState, 'addEventListener').mockImplementation((_, listener) => {
+    appStateListener = listener;
+    return { remove: jest.fn() };
+  });
+  jest.mocked(NetInfo.addEventListener).mockImplementation((listener) => {
+    networkListener = listener;
+    return jest.fn();
+  });
+  // The test environment's FormData flattens files to text, so read what was appended.
+  const append = jest.spyOn(FormData.prototype, 'append');
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const route = (init?.method ?? 'GET') as Route;
+    const id = (input as string).split('/scans/')[1];
+    server.log.push(`${route} ${id}`);
+    server.times.push(Date.now());
+    let photo = '';
+    let capturedAt = '';
+    if (init?.body instanceof FormData) {
+      const [[, file], [, captured]] = append.mock.calls.slice(-2);
+      photo = (file as unknown as File).uri;
+      capturedAt = typeof captured === 'string' ? captured : '';
+    }
+    const index = server.scripted.findIndex((entry) => entry.route === route);
+    const answer =
+      index >= 0
+        ? await server.scripted.splice(index, 1)[0].answer
+        : answerRoute(route, id, photo, capturedAt);
+    return {
+      status: answer.status,
+      ok: answer.status >= 200 && answer.status < 300,
+      headers: { get: (name: string) => answer.headers?.[name] ?? null },
+      json: () =>
+        answer.body === undefined
+          ? Promise.reject(new Error('No body'))
+          : Promise.resolve(answer.body),
+    } as unknown as Response;
+  });
+});
+afterEach(async () => {
+  stop();
+  stop = () => {};
+  await settle();
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+});
+
+async function startWith(...drafts: ReceiptDraft[]) {
+  stop = startScanSync();
+  await settle();
+  return drafts.map((draft) => readDraft(draft.id));
+}
+
+test('a new photo uploads under its own scan ID, is polled, and its result replaces the scan', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const scanId = draft.scan!.id;
+  await startWith();
+
+  expect(requests()).toEqual([`PUT ${scanId}`]);
+  expect(server.scans.get(scanId)).toMatchObject({
+    photo: draftPhotoUri(draft),
+    capturedAt: draft.scan!.capturedAt,
+  });
+  expect(readDraft(draft.id)?.scan?.status).toBe('queued');
+
+  await jest.advanceTimersByTimeAsync(1999);
+  expect(requests('GET')).toEqual([]);
+  finish(scanId, 'processing');
+  await jest.advanceTimersByTimeAsync(1);
+  expect(requests('GET')).toEqual([`GET ${scanId}`]);
+  expect(readDraft(draft.id)?.scan?.status).toBe('processing');
+
+  finish(scanId, 'ready');
+  await jest.advanceTimersByTimeAsync(3000);
+  const saved = readDraft(draft.id);
+  expect(saved?.receipt?.en_shop_name).toBe('Market');
+  expect(saved?.scan?.id).toBe(scanId);
+  expect(requests('DELETE')).toEqual([`DELETE ${scanId}`]);
+  expect(pendingScanDeletes()).toEqual([]);
+
+  // Nothing is left to poll.
+  await jest.advanceTimersByTimeAsync(60_000);
+  expect(requests()).toHaveLength(4);
+});
+
+test('polling backs off from 2 to 10 seconds while the server reads', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  await startWith();
+  finish(draft.scan!.id, 'processing');
+  await jest.advanceTimersByTimeAsync(60_000);
+  const gets = server.times.slice(1);
+  const gaps = gets.map((time, index) => time - (index ? gets[index - 1] : server.times[0]));
+  expect(gaps.slice(0, 6)).toEqual([2000, 3000, 4500, 6750, 10_000, 10_000]);
+
+  // Someone waiting on the result starts again from 2 seconds.
+  const before = requests('GET').length;
+  await syncScans();
+  await jest.advanceTimersByTimeAsync(2000);
+  expect(requests('GET')).toHaveLength(before + 2);
+});
+
+test('a needs_review result is saved like a ready one; unreadable and failed scans wait for a person', async () => {
+  const [review, unreadable, failed] = [
+    await createPhotoDraft(samplePhoto().uri),
+    await createPhotoDraft(samplePhoto().uri),
+    await createPhotoDraft(samplePhoto().uri),
+  ];
+  await startWith();
+  finish(review.scan!.id, 'needs_review');
+  finish(unreadable.scan!.id, 'unreadable');
+  finish(failed.scan!.id, 'failed');
+  await jest.advanceTimersByTimeAsync(2000);
+
+  expect(readDraft(review.id)?.receipt?.total_amount).toBe(100);
+  expect(readDraft(unreadable.id)?.scan?.status).toBe('unreadable');
+  expect(readDraft(failed.id)?.scan?.status).toBe('failed');
+  expect(requests('DELETE')).toEqual([`DELETE ${review.scan!.id}`]);
+  const count = requests().length;
+  await jest.advanceTimersByTimeAsync(60_000);
+  expect(requests()).toHaveLength(count);
+});
+
+test('a photo saved before background scans gets a scan on its first sync, with its original time', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri, { scan: false });
+  await startWith();
+  const adopted = readDraft(draft.id);
+  expect(adopted?.scan).toMatchObject({
+    capturedAt: localTimestamp(draft.createdAt),
+    status: 'queued',
+  });
+  expect(requests()).toEqual([`PUT ${adopted?.scan?.id}`]);
+});
+
+test('verification builds keep a simulated offline photo until it is opened', async () => {
+  mockExtra.verifyOfflineImport = true;
+  const draft = await createPhotoDraft(samplePhoto().uri, { scan: false });
+  await startWith();
+  await jest.advanceTimersByTimeAsync(60_000);
+  expect(requests()).toEqual([]);
+  expect(readDraft(draft.id)?.scan).toBeUndefined();
+
+  expect(await uploadScan(draft.id)).toBe('sent');
+  expect(readDraft(draft.id)?.scan?.status).toBe('queued');
+});
+
+test('an expired scan is uploaded again under a new ID with the same capture time', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const scanId = draft.scan!.id;
+  await startWith();
+  server.scans.delete(scanId);
+  await jest.advanceTimersByTimeAsync(2000);
+
+  const replaced = readDraft(draft.id)?.scan;
+  expect(replaced?.id).not.toBe(scanId);
+  expect(replaced).toMatchObject({ capturedAt: draft.scan!.capturedAt, status: 'queued' });
+  expect(requests()).toEqual([`PUT ${scanId}`, `GET ${scanId}`, `PUT ${replaced?.id}`]);
+  expect(pendingScanDeletes()).toEqual([]);
+});
+
+test('a 410 for the current scan starts a new one; for a replaced scan it changes nothing', async () => {
+  const restored = await createPhotoDraft(samplePhoto().uri);
+  await startWith();
+  // Restored from a backup of a phone that deleted this scan.
+  server.deleted.add(restored.scan!.id);
+  await jest.advanceTimersByTimeAsync(2000);
+  const fresh = readDraft(restored.id)?.scan;
+  expect(fresh?.id).not.toBe(restored.scan!.id);
+  expect(fresh?.status).toBe('queued');
+
+  finish(fresh!.id, 'failed');
+  const release = hold('GET');
+  await jest.advanceTimersByTimeAsync(2000);
+  expect(requests('GET').at(-1)).toBe(`GET ${fresh!.id}`);
+  // Try again while that check is still in flight.
+  const retried = retryScan(restored.id, fresh!.id);
+  expect(retried?.scan.id).not.toBe(fresh!.id);
+  release({ status: 410 });
+  await settle();
+  expect(readDraft(restored.id)?.scan).toEqual(retried?.scan);
+  expect(pendingScanDeletes()).toEqual([]);
+  expect(requests('DELETE')).toEqual([`DELETE ${fresh!.id}`]);
+});
+
+test('a draft discarded while its scan is checked is never brought back', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const scanId = draft.scan!.id;
+  await startWith();
+  finish(scanId, 'ready');
+  const release = hold('GET');
+  await jest.advanceTimersByTimeAsync(2000);
+  removeDraft(draft.id);
+  release({ status: 200, body: scanOut(scanId, server.scans.get(scanId)!) });
+  await jest.advanceTimersByTimeAsync(1000);
+
+  expect(readDraft(draft.id)).toBeNull();
+  expect(listDrafts()).toEqual([]);
+  expect(requests('DELETE')).toEqual([`DELETE ${scanId}`]);
+});
+
+test('a retake during an upload ignores the old photo’s answer', async () => {
+  mockExtra.verifyOfflineImport = true;
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  stop = startScanSync();
+  const release = hold('PUT');
+  await settle();
+  const oldScan = draft.scan!.id;
+  expect(requests()).toEqual([`PUT ${oldScan}`]);
+
+  const retaken = new File(Paths.document, 'retake.jpg');
+  retaken.writeSync('second photo');
+  const next = await retakeScan(draft.id, retaken.uri);
+  expect(next?.photoName).toBe(`photo-${next?.scan?.id}.jpg`);
+  release({ status: 202, body: scanOut(oldScan, { status: 'queued', capturedAt: '', photo: '' }) });
+  await jest.advanceTimersByTimeAsync(1000);
+
+  const current = readDraft(draft.id);
+  expect(current?.scan?.id).toBe(next?.scan?.id);
+  expect(requests()).toEqual([`PUT ${oldScan}`, `DELETE ${oldScan}`, `PUT ${next?.scan?.id}`]);
+  expect(current?.scan?.status).toBe('queued');
+  expect(server.scans.get(next!.scan!.id)?.photo).toBe(draftPhotoUri(current!));
+});
+
+test('Retry-After pauses every request until the server is ready again', async () => {
+  const first = await createPhotoDraft(samplePhoto().uri);
+  script('PUT', { status: 503, headers: { 'Retry-After': '30' } });
+  await startWith();
+  expect(requests()).toEqual([`PUT ${first.scan!.id}`]);
+
+  const second = await createPhotoDraft(samplePhoto().uri);
+  await syncScans();
+  expect(await uploadScan(second.id, 3)).toBe('busy');
+  await jest.advanceTimersByTimeAsync(29_999);
+  expect(requests()).toHaveLength(1);
+  await jest.advanceTimersByTimeAsync(1);
+  expect(requests('PUT').sort()).toEqual(
+    [`PUT ${first.scan!.id}`, `PUT ${first.scan!.id}`, `PUT ${second.scan!.id}`].sort(),
+  );
+
+  // A check answered 429 waits the same way.
+  script('GET', { status: 429, headers: { 'Retry-After': '20' } });
+  await jest.advanceTimersByTimeAsync(2000);
+  const after = requests().length;
+  await jest.advanceTimersByTimeAsync(19_999);
+  expect(requests()).toHaveLength(after);
+  await jest.advanceTimersByTimeAsync(1);
+  expect(requests().length).toBeGreaterThan(after);
+});
+
+test('a delete that cannot reach the server is kept and sent on the next sync', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  await startWith();
+  script('DELETE', { status: 500 });
+  removeDraft(draft.id);
+  await jest.advanceTimersByTimeAsync(300);
+  expect(requests('DELETE')).toEqual([`DELETE ${draft.scan!.id}`]);
+  expect(pendingScanDeletes()).toEqual([draft.scan!.id]);
+  appStateListener('active');
+  await settle();
+  expect(requests('DELETE')).toHaveLength(2);
+  expect(pendingScanDeletes()).toEqual([]);
+});
+
+test('a request made during a pass runs one more pass after it, not two at once', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  await startWith();
+  const release = hold('GET');
+  const first = syncScans();
+  const second = syncScans();
+  const third = syncScans();
+  expect(second).toBe(first);
+  expect(third).toBe(first);
+  await settle();
+  expect(requests('GET')).toHaveLength(1);
+  release({ status: 200, body: scanOut(draft.scan!.id, server.scans.get(draft.scan!.id)!) });
+  await first;
+  expect(requests('GET')).toHaveLength(2);
+});
+
+test('an upload that fails backs off, and returning to the app retries it at once', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  script('PUT', { status: 500 });
+  script('PUT', { status: 500 });
+  await startWith();
+  expect(requests()).toHaveLength(1);
+  await jest.advanceTimersByTimeAsync(2000);
+  expect(requests()).toHaveLength(2);
+  // The second failure waits 4 seconds.
+  await jest.advanceTimersByTimeAsync(3999);
+  expect(requests()).toHaveLength(2);
+  script('PUT', { status: 500 });
+  appStateListener('background');
+  appStateListener('active');
+  await settle();
+  expect(requests()).toHaveLength(3);
+  expect(readDraft(draft.id)?.scan?.status).toBe('uploading');
+});
+
+test('an explicit upload retries network failures and shares an upload already running', async () => {
+  mockExtra.verifyOfflineImport = true;
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  stop = startScanSync();
+  script('PUT', { status: 500 });
+  script('PUT', { status: 500 });
+  const background = uploadScan(draft.id);
+  const screen = uploadScan(draft.id, 3);
+  await settle();
+  expect(requests()).toHaveLength(1);
+  expect(await background).toBe('error');
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(requests()).toHaveLength(2);
+  await jest.advanceTimersByTimeAsync(2000);
+  expect(await screen).toBe('sent');
+  expect(requests()).toHaveLength(3);
+  expect(await uploadScan(draft.id)).toBe('sent');
+  expect(requests()).toHaveLength(3);
+  removeDraft(draft.id);
+  expect(await uploadScan(draft.id)).toBe('gone');
+});
+
+test('nothing is sent while offline, and reconnecting syncs at once', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  stop = startScanSync();
+  goOnline(false);
+  await settle();
+  // The first pass had already started; the next one waits for a connection.
+  const sent = requests().length;
+  saveDraft({ ...draft, scan: { ...draft.scan!, status: 'uploading' } });
+  await jest.advanceTimersByTimeAsync(60_000);
+  expect(requests()).toHaveLength(sent);
+  goOnline(null);
+  await settle();
+  expect(requests().length).toBeGreaterThan(sent);
+  expect(readDraft(draft.id)?.scan?.status).toBe('queued');
+});
+
+test('a new photo is uploaded shortly after it reaches the inbox, and the loop’s own saves trigger nothing', async () => {
+  await startWith();
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  await jest.advanceTimersByTimeAsync(299);
+  expect(requests()).toEqual([]);
+  await jest.advanceTimersByTimeAsync(1);
+  expect(requests()).toEqual([`PUT ${draft.scan!.id}`]);
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(requests()).toHaveLength(1);
+});
+
+test('polling stops in the background and resumes in the foreground', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  await startWith();
+  appStateListener('background');
+  await jest.advanceTimersByTimeAsync(60_000);
+  expect(requests()).toEqual([`PUT ${draft.scan!.id}`]);
+  finish(draft.scan!.id, 'ready');
+  appStateListener('active');
+  await settle();
+  expect(readDraft(draft.id)?.receipt).not.toBeNull();
+});
+
+test('different bytes under a scan ID move the photo to a new scan and delete the old one', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const oldScan = draft.scan!.id;
+  server.scans.set(oldScan, { status: 'queued', capturedAt: '', photo: 'another photo' });
+  await startWith();
+  const next = readDraft(draft.id)?.scan;
+  expect(next?.id).not.toBe(oldScan);
+  expect(requests()).toEqual([`PUT ${oldScan}`, `PUT ${next?.id}`, `DELETE ${oldScan}`]);
+});
+
+test('a photo too large to upload asks for a retake', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  script('PUT', { status: 413 });
+  await startWith();
+  expect(readDraft(draft.id)?.scan?.status).toBe('unreadable');
+});
+
+test('Try again keeps the photo and its capture time under a new scan', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const failed = { ...draft.scan!, status: 'failed' as const };
+  saveDraft({ ...draft, scan: failed });
+  expect(retryScan(draft.id, randomUUID())).toBeNull();
+  const next = retryScan(draft.id, failed.id);
+  expect(next?.scan).toMatchObject({ capturedAt: failed.capturedAt, status: 'uploading' });
+  expect(next?.scan.id).not.toBe(failed.id);
+  expect(pendingScanDeletes()).toEqual([failed.id]);
+  // A scan that already has its result is not tried again.
+  saveDraft({ ...next!, receipt: receiptSchema.parse(receipt) });
+  expect(retryScan(draft.id, next!.scan.id)).toBeNull();
+});
+
+test('a retake of a submitted or discarded receipt is refused', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  removeDraft(draft.id);
+  expect(await retakeScan(draft.id, samplePhoto().uri)).toBeNull();
+});
