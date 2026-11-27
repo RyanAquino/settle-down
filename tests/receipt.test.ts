@@ -1,8 +1,8 @@
 import {
   currencySymbol,
   formatMoney,
-  parseReceipt,
   parseReceiptAmount,
+  receiptSchema,
   receiptTotals,
   splitReceipt,
   type ReceiptItem,
@@ -84,22 +84,22 @@ const receipt = {
   receipt_date: '2026-11-16T00:00:00Z',
 };
 
-test('parses receipt data at the route boundary', () => {
-  const parsed = parseReceipt(JSON.stringify(receipt));
-  expect(parsed?.receipt_date).toEqual(new Date('2026-11-16T00:00:00Z'));
-  expect(parsed?.receipt_items).toEqual(items);
+test('parses receipt data from the scan response', () => {
+  const parsed = receiptSchema.parse(receipt);
+  expect(parsed.receipt_date).toEqual(new Date('2026-11-16T00:00:00Z'));
+  expect(parsed.receipt_items).toEqual(items);
 });
 
 test.each([
   undefined,
   ['{}'],
   'invalid',
-  'null',
-  '{}',
-  JSON.stringify({ ...receipt, receipt_date: 'bad' }),
-  JSON.stringify({ ...receipt, receipt_items: [{ cost: '240' }] }),
+  null,
+  {},
+  { ...receipt, receipt_date: 'bad' },
+  { ...receipt, receipt_items: [{ cost: '240' }] },
 ])('rejects invalid receipt data %s', (value) => {
-  expect(parseReceipt(value)).toBeNull();
+  expect(receiptSchema.safeParse(value).success).toBe(false);
 });
 
 test('a selected equal split uses group order to break ties and leaves legacy shared lines intact', () => {

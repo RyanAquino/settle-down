@@ -86,20 +86,6 @@ export const usersSchema = z.object({ items: z.array(groupUserSchema).default([]
 export type GroupUser = z.output<typeof usersSchema>['items'][number];
 export type ReceiptItem = ReceiptData['receipt_items'][number];
 
-export function readReceipt(value: unknown): ReceiptData | null {
-  const result = receiptSchema.safeParse(value);
-  return result.success ? result.data : null;
-}
-
-export function parseReceipt(value: string | string[] | undefined): ReceiptData | null {
-  if (typeof value !== 'string') return null;
-  try {
-    return readReceipt(JSON.parse(value));
-  } catch {
-    return null;
-  }
-}
-
 // A receipt field is an ungrouped decimal. Preserve the zero placeholder for an
 // empty field and reject partially parsed pasted values.
 export function parseReceiptAmount(text: string) {

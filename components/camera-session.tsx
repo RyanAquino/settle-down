@@ -1,6 +1,4 @@
-import { prepareScan } from '@/utils/scan-request';
 import { CameraView } from 'expo-camera';
-import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -30,7 +28,13 @@ function pinchDistance(event: GestureResponderEvent) {
 
 // Mount a fresh session whenever the screen becomes active. This releases the
 // camera on both platforms and resets readiness and zoom when returning.
-export function CameraSession({ onPickFromLibrary }: { onPickFromLibrary: () => Promise<void> }) {
+export function CameraSession({
+  onPickFromLibrary,
+  onCapture,
+}: {
+  onPickFromLibrary: () => Promise<void>;
+  onCapture: (photoUri: string) => void;
+}) {
   const cameraRef = useRef<CameraView>(null);
   const mounted = useRef(true);
   const ready = useRef(false);
@@ -99,8 +103,8 @@ export function CameraSession({ onPickFromLibrary }: { onPickFromLibrary: () => 
       });
       if (!mounted.current) return;
       if (!photo?.uri) throw new Error('Camera returned no photo');
-      // Keep capture locked until navigation unmounts this session.
-      router.push(prepareScan({ photoUri: photo.uri }));
+      // Keep capture locked until the photo's screen unmounts this session.
+      onCapture(photo.uri);
     } catch {
       if (!mounted.current) return;
       capturing.current = false;

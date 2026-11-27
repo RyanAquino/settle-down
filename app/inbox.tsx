@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, FlatList, Image, Platform, StyleSheet, Text, View } from 'react-native';
+import { Alert, Animated, FlatList, Image, Platform, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import Constants from 'expo-constants';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { PressableScale } from '@/components/motion';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { PressableScale, useBreathing } from '@/components/motion';
 import { ReminderScheduleInspector } from '@/components/reminder-schedule-inspector';
 import { nextMorningDate } from '@/utils/receipt-morning';
 import {
   draftPhotoUri,
+  draftStatus,
   listDrafts,
   removeDraft,
   saveDraft,
+  subscribeToInbox,
+  type DraftStatus,
   type ReceiptDraft,
 } from '@/utils/receipt-inbox';
 import {
@@ -19,24 +22,58 @@ import {
   subscribeReminderPermission,
 } from '@/utils/receipt-reminder-lifecycle';
 import { scheduleVerificationReceiptReminder } from '@/utils/receipt-reminders';
+import { dismissScanNotifications } from '@/utils/scan-notifications';
 import { prepareScan } from '@/utils/scan-request';
 import { theme, type } from '@/utils/theme';
 
+// Where each receipt stands. The dot breathes while the backend still has work to do.
+const statuses: Record<DraftStatus, { label: string; color: string; busy?: boolean }> = {
+  uploading: { label: 'Uploading', color: theme.inkMuted, busy: true },
+  reading: { label: 'Reading', color: theme.accent, busy: true },
+  ready: { label: 'Ready', color: theme.success },
+  needs_review: { label: 'Needs review', color: theme.warn },
+  unreadable: { label: 'Couldn’t read', color: theme.danger },
+  failed: { label: 'Try again', color: theme.danger },
+};
+
+function DraftStatusLabel({ status }: { status: DraftStatus }) {
+  const { label, color, busy = false } = statuses[status];
+  const pulse = useBreathing(busy, 1.6);
+  return (
+    <View style={styles.status}>
+      <Animated.View
+        style={[styles.statusDot, { backgroundColor: color, transform: [{ scale: pulse }] }]}
+      />
+      <Text style={[styles.statusText, { color }]}>{label}</Text>
+    </View>
+  );
+}
+
 export default function ReceiptInboxScreen() {
+  const insets = useSafeAreaInsets();
   const [drafts, setDrafts] = useState<ReceiptDraft[]>([]);
   const [failed, setFailed] = useState(false);
-  const { missingReceipt } = useLocalSearchParams<{ missingReceipt?: string }>();
+  const { missingReceipt, staleScan } = useLocalSearchParams<{
+    missingReceipt?: string;
+    staleScan?: string;
+  }>();
+  const notice = missingReceipt
+    ? { key: missingReceipt, text: 'This receipt is no longer in your inbox.' }
+    : staleScan
+      ? { key: staleScan, text: 'This receipt has already been submitted or discarded.' }
+      : null;
   const [dismissedNotice, setDismissedNotice] = useState<string>();
   const permission = useSyncExternalStore(
     subscribeReminderPermission,
     getReminderPermissionSnapshot,
     getReminderPermissionSnapshot,
   );
+  const noticeKey = notice?.key;
   useEffect(() => {
-    if (!missingReceipt) return;
-    const timeout = setTimeout(() => setDismissedNotice(missingReceipt), 4500);
+    if (!noticeKey) return;
+    const timeout = setTimeout(() => setDismissedNotice(noticeKey), 4500);
     return () => clearTimeout(timeout);
-  }, [missingReceipt]);
+  }, [noticeKey]);
 
   const opening = useRef(false);
   const reload = useCallback(() => {
@@ -51,6 +88,11 @@ export default function ReceiptInboxScreen() {
     useCallback(() => {
       opening.current = false;
       reload();
+      // Background scans update drafts while the inbox is on screen.
+      const unsubscribe = subscribeToInbox(reload);
+      return () => {
+        unsubscribe();
+      };
     }, [reload]),
   );
 
@@ -58,7 +100,7 @@ export default function ReceiptInboxScreen() {
     if (opening.current) return;
     opening.current = true;
     if (draft.receipt) router.push({ pathname: '/receipt-details', params: { draftId: draft.id } });
-    else router.push(prepareScan({ draftId: draft.id, photoUri: draftPhotoUri(draft) }));
+    else router.push(prepareScan({ draftId: draft.id }));
   }
 
   function discard(draft: ReceiptDraft) {
@@ -73,6 +115,7 @@ export default function ReceiptInboxScreen() {
           onPress: () => {
             try {
               removeDraft(draft.id);
+              if (draft.scan) void dismissScanNotifications([draft.scan.id]);
               reload();
             } catch {
               Alert.alert('Couldn’t discard receipt', 'Please try again.');
@@ -84,7 +127,8 @@ export default function ReceiptInboxScreen() {
   }
 
   return (
-    <SafeAreaView style={styles.root}>
+    // The list scrolls under the home indicator instead of ending above it.
+    <SafeAreaView style={styles.root} edges={['top', 'left', 'right']}>
       <View style={styles.header}>
         <PressableScale
           accessibilityLabel="Back"
@@ -149,13 +193,13 @@ export default function ReceiptInboxScreen() {
           )}
         </>
       )}
-      {missingReceipt && missingReceipt !== dismissedNotice && (
+      {notice && notice.key !== dismissedNotice && (
         <Text accessibilityRole="alert" style={styles.missingNotice}>
-          This receipt is no longer in your inbox.
+          {notice.text}
         </Text>
       )}
       <FlatList
-        contentContainerStyle={styles.list}
+        contentContainerStyle={[styles.list, { paddingBottom: 16 + insets.bottom }]}
         data={drafts}
         keyExtractor={(draft) => draft.id}
         ListHeaderComponent={
@@ -175,12 +219,12 @@ export default function ReceiptInboxScreen() {
         }
         renderItem={({ item }) => {
           const name = item.receipt?.en_shop_name || item.receipt?.jp_shop_name || 'Receipt photo';
-          const status = item.receipt ? 'Continue split' : 'Scan receipt';
+          const status = draftStatus(item);
           return (
             <View style={styles.card}>
               <PressableScale
                 style={styles.open}
-                accessibilityLabel={`${status}, ${name}`}
+                accessibilityLabel={`${statuses[status].label}, ${name}`}
                 onPress={() => open(item)}
               >
                 <Image source={{ uri: draftPhotoUri(item) }} style={styles.photo} />
@@ -189,7 +233,7 @@ export default function ReceiptInboxScreen() {
                     {name}
                   </Text>
                   <Text style={styles.meta}>{new Date(item.createdAt).toLocaleString()}</Text>
-                  <Text style={styles.action}>{status}</Text>
+                  <DraftStatusLabel status={status} />
                 </View>
               </PressableScale>
               <PressableScale
@@ -243,6 +287,9 @@ const styles = StyleSheet.create({
   name: { ...type.body, color: theme.ink },
   meta: { ...type.label, color: theme.inkMuted },
   action: { ...type.label, color: theme.accent },
+  status: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  statusDot: { width: 6, height: 6, borderRadius: 3 },
+  statusText: type.label,
   discard: { paddingVertical: 14, paddingHorizontal: 8 },
   discardText: { ...type.label, color: theme.danger },
   notice: { padding: 16, gap: 6, backgroundColor: theme.surface, borderRadius: theme.radius },

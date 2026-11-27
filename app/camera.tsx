@@ -3,12 +3,25 @@ import { useCameraPermissions } from 'expo-camera';
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { StyleSheet, Text, View, Alert, AppState, Linking } from 'react-native';
 import { router, useLocalSearchParams, useFocusEffect } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { CameraSession } from '@/components/camera-session';
 import { theme } from '@/utils/theme';
 import { Entrance, PressableScale } from '@/components/motion';
 
-export default function CameraScreen() {
+const scanPhoto = (photoUri: string, fromLibrary: boolean) =>
+  router.push(prepareScan(fromLibrary ? { photoUri, fromLibrary } : { photoUri }));
+
+// The home screen scans each photo it takes. A screen retaking a photo passes
+// `onPhoto` to receive it instead, and `onClose` to offer a way back.
+export default function CameraScreen({
+  onPhoto = scanPhoto,
+  onClose,
+}: {
+  onPhoto?: (photoUri: string, fromLibrary: boolean) => void;
+  onClose?: () => void;
+}) {
+  const insets = useSafeAreaInsets();
   const [permission, requestPermission, refreshPermission] = useCameraPermissions();
   const [isFocused, setIsFocused] = useState(false);
   const [appState, setAppState] = useState(AppState.currentState);
@@ -47,7 +60,7 @@ export default function CameraScreen() {
       });
 
       if (!result.canceled && result.assets && result.assets[0]) {
-        router.push(prepareScan({ photoUri: result.assets[0].uri, fromLibrary: true }));
+        onPhoto(result.assets[0].uri, true);
       }
     } catch {
       Alert.alert('Error', 'Failed to pick photo from library. Please try again.');
@@ -56,11 +69,20 @@ export default function CameraScreen() {
     }
   };
 
-  if (!permission) return <View style={styles.container} />;
+  const close = onClose ? (
+    <View style={[styles.closeOverlay, { top: insets.top + 10 }]}>
+      <PressableScale style={styles.closeButton} haptic="light" onPress={onClose}>
+        <Text style={styles.closeButtonText}>Close</Text>
+      </PressableScale>
+    </View>
+  ) : null;
+
+  if (!permission) return <View style={styles.container}>{close}</View>;
 
   if (!permission.granted) {
     return (
       <View style={[styles.container, styles.permissionWrap]}>
+        {close}
         <Entrance distance={16}>
           <Text style={styles.permissionTitle}>Camera access</Text>
         </Entrance>
@@ -103,13 +125,28 @@ export default function CameraScreen() {
 
   return (
     <View style={styles.container}>
-      {isFocused && appState === 'active' && <CameraSession onPickFromLibrary={pickFromLibrary} />}
+      {isFocused && appState === 'active' && (
+        <CameraSession
+          onPickFromLibrary={pickFromLibrary}
+          onCapture={(photoUri) => onPhoto(photoUri, false)}
+        />
+      )}
+      {close}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#000' },
+  // Matches the home screen's Inbox pill, in the same place.
+  closeOverlay: { position: 'absolute', left: 16, zIndex: 1 },
+  closeButton: {
+    backgroundColor: 'rgba(255,255,255,0.92)',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 999,
+  },
+  closeButtonText: { color: theme.ink, fontSize: 13, fontWeight: '600', letterSpacing: -0.1 },
   // permission state
   permissionWrap: {
     backgroundColor: theme.bg,

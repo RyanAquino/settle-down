@@ -3,7 +3,14 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { pendingScan } from '@/utils/scan-request';
 import { Alert } from 'react-native';
 import ReceiptInboxScreen from '@/app/inbox';
-import { listDrafts, removeDraft, type ReceiptDraft } from '@/utils/receipt-inbox';
+import {
+  listDrafts,
+  removeDraft,
+  subscribeToInbox,
+  type DraftScan,
+  type ReceiptDraft,
+} from '@/utils/receipt-inbox';
+import { dismissScanNotifications } from '@/utils/scan-notifications';
 
 import {
   getReminderPermissionSnapshot,
@@ -27,18 +34,34 @@ jest.mock('expo-router', () => ({
 jest.mock('@/utils/receipt-inbox', () => ({
   listDrafts: jest.fn(),
   removeDraft: jest.fn(),
+  subscribeToInbox: jest.fn(() => jest.fn()),
   draftPhotoUri: (draft: ReceiptDraft) => 'file:///' + draft.id,
+  draftStatus:
+    jest.requireActual<typeof import('@/utils/receipt-inbox')>('@/utils/receipt-inbox').draftStatus,
 }));
+jest.mock('@/utils/scan-notifications', () => ({ dismissScanNotifications: jest.fn() }));
+jest.mock('react-native-safe-area-context', () => ({
+  SafeAreaView: jest.requireActual<typeof import('react-native')>('react-native').View,
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 34, left: 0 }),
+}));
+const scan = (status: DraftScan['status']): DraftScan => ({
+  id: `scan-${status}`,
+  capturedAt: '2026-11-28T14:05:09+09:00',
+  status,
+});
 const photo: ReceiptDraft = {
   id: 'a',
   createdAt: 1,
   photoName: 'photo.jpg',
   receipt: null,
   edits: null,
+  scan: scan('uploading'),
 };
 const split: ReceiptDraft = {
   ...photo,
   id: 'b',
+  // A finished scan keeps its ID, so its notification can still be cleared.
+  scan: { ...scan('processing'), id: 'scan-of-dinner' },
   receipt: {
     receipt_items: [],
     en_shop_name: 'Dinner',
@@ -62,20 +85,17 @@ afterEach(() => {
 test('opening a queued receipt prepares a scan for its saved draft', async () => {
   const user = userEvent.setup();
   await render(<ReceiptInboxScreen />);
-  await user.press(screen.getByRole('button', { name: 'Scan receipt, Receipt photo' }));
+  await user.press(screen.getByRole('button', { name: 'Uploading, Receipt photo' }));
   const target = jest.mocked(router.push).mock.calls[0][0];
   expect(target).toHaveProperty('pathname', '/loading');
-  if (typeof target === 'string') throw new Error('Expected a route with a scan ID');
-  expect(pendingScan(String(target.params?.scanId))).toEqual({
-    draftId: photo.id,
-    photoUri: 'file:///' + photo.id,
-  });
+  if (typeof target === 'string') throw new Error('Expected a route with a request ID');
+  expect(pendingScan(String(target.params?.request))).toEqual({ draftId: photo.id });
 });
 
 test('opening an edited receipt routes straight to its saved split', async () => {
   const user = userEvent.setup();
   await render(<ReceiptInboxScreen />);
-  await user.press(screen.getByRole('button', { name: 'Continue split, Dinner' }));
+  await user.press(screen.getByRole('button', { name: 'Ready, Dinner' }));
   expect(router.push).toHaveBeenCalledWith({
     pathname: '/receipt-details',
     params: { draftId: split.id },
@@ -93,8 +113,19 @@ test('discard asks for confirmation and removes just the chosen draft', async ()
     alert.mock.calls[0][2]?.find((button) => button.style === 'destructive')?.onPress?.();
   });
   expect(removeDraft).toHaveBeenCalledWith(split.id);
+  expect(dismissScanNotifications).toHaveBeenCalledWith(['scan-of-dinner']);
   expect(screen.queryByText('Dinner')).toBeNull();
   expect(screen.getByText('Receipt photo')).toBeOnTheScreen();
+
+  await user.press(screen.getByRole('button', { name: 'Discard Receipt photo' }));
+  jest.mocked(listDrafts).mockReturnValue([]);
+  await act(() => {
+    alert.mock.lastCall?.[2]?.find((button) => button.style === 'destructive')?.onPress?.();
+  });
+  expect(removeDraft).toHaveBeenLastCalledWith(photo.id);
+  // Only this receipt's scan notifications go.
+  expect(dismissScanNotifications).toHaveBeenLastCalledWith([photo.scan?.id]);
+  expect(screen.getByText('No saved receipts')).toBeOnTheScreen();
 });
 
 test('a stale reminder opens the inbox with a brief notice and denied permissions link to settings', async () => {
@@ -108,4 +139,51 @@ test('a stale reminder opens the inbox with a brief notice and denied permission
   await act(() => jest.advanceTimersByTime(5000));
   expect(screen.queryByText(message)).toBeNull();
   expect(screen.getByText('Dinner')).toBeOnTheScreen();
+});
+
+test('each receipt shows where its scan stands, and updates while the inbox is open', async () => {
+  const review = {
+    ...split,
+    id: 'review',
+    receipt: { ...split.receipt!, reconciliation: { status: 'needs_review', difference: 0 } },
+  } as ReceiptDraft;
+  jest
+    .mocked(listDrafts)
+    .mockReturnValue([
+      { ...photo, id: 'legacy', scan: undefined },
+      { ...photo, id: 'queued', scan: scan('queued') },
+      { ...photo, id: 'processing', scan: scan('processing') },
+      { ...photo, id: 'unreadable', scan: scan('unreadable') },
+      { ...photo, id: 'failed', scan: scan('failed') },
+      split,
+      review,
+    ]);
+  await render(<ReceiptInboxScreen />);
+  const labels = screen
+    .getAllByRole('button')
+    .map((button) => button.props.accessibilityLabel as string)
+    .filter((label) => label && !label.startsWith('Discard') && label !== 'Back');
+  expect(labels).toEqual([
+    'Uploading, Receipt photo',
+    'Reading, Receipt photo',
+    'Reading, Receipt photo',
+    'Couldn’t read, Receipt photo',
+    'Try again, Receipt photo',
+    'Ready, Dinner',
+    'Needs review, Dinner',
+  ]);
+
+  jest.mocked(listDrafts).mockReturnValue([{ ...photo, scan: scan('processing') }]);
+  await act(() => jest.mocked(subscribeToInbox).mock.lastCall?.[0]());
+  expect(screen.getByRole('button', { name: 'Reading, Receipt photo' })).toBeOnTheScreen();
+  expect(screen.queryByText('Dinner')).toBeNull();
+});
+
+test('a notification for a receipt that is gone explains why the inbox opened', async () => {
+  jest.mocked(useLocalSearchParams).mockReturnValue({ staleScan: 'push-1' });
+  await render(<ReceiptInboxScreen />);
+  const message = 'This receipt has already been submitted or discarded.';
+  expect(screen.getByRole('alert')).toHaveTextContent(message);
+  await act(() => jest.advanceTimersByTime(5000));
+  expect(screen.queryByText(message)).toBeNull();
 });

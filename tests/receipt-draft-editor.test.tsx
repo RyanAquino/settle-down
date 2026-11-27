@@ -7,11 +7,14 @@ import { Alert, Platform, View, ScrollView } from 'react-native';
 import { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import ReceiptDetailsScreen from '@/app/receipt-details';
 import { createPhotoDraft, readDraft, saveDraft } from '@/utils/receipt-inbox';
+import { pendingScanDeletes } from '@/utils/scan-deletes';
+import { dismissScanNotifications } from '@/utils/scan-notifications';
 import { samplePhoto, setupInboxFiles } from './support/inbox-files';
 
 jest.mock('expo-file-system', () =>
   jest.requireActual<typeof import('./support/inbox-files')>('./support/inbox-files'),
 );
+jest.mock('@/utils/scan-notifications', () => ({ dismissScanNotifications: jest.fn() }));
 jest.mock('@/utils/receipt-reminder-lifecycle', () => ({
   setActiveReceiptDraft: jest.fn(),
   receiptLeftForLater: jest.fn().mockResolvedValue(undefined),
@@ -133,6 +136,8 @@ test('edits, payer and quantity splits reopen from disk and only a confirmed syn
   expect(router.dismissTo).toHaveBeenCalledWith('/inbox');
   expect(setActiveReceiptDraft).toHaveBeenCalledWith(draft.id);
   expect(receiptLeftForLater).toHaveBeenCalledTimes(1);
+  // Opening the receipt cleared its own scan-result notification.
+  expect(dismissScanNotifications).toHaveBeenCalledWith([draft.scan?.id]);
   await first.unmount();
 
   const edited = readDraft(draft.id)?.edits;
@@ -188,6 +193,9 @@ test('edits, payer and quantity splits reopen from disk and only a confirmed syn
   });
   expect(readDraft(draft.id)).toBeNull();
   expect(screen.getByTestId('sync-transaction')).toBeDisabled();
+  // The server forgets the scan, and any notification about it goes too.
+  expect(pendingScanDeletes()).toEqual([draft.scan?.id]);
+  expect(dismissScanNotifications).toHaveBeenLastCalledWith([draft.scan?.id]);
 });
 
 test('a missing saved group keeps its edits until the user selects another available group', async () => {

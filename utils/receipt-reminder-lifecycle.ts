@@ -4,8 +4,15 @@ import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
 import type { Href } from 'expo-router';
 import { observeReminderPresentation } from '@/utils/verify-reminder-presentation';
-import { draftPhotoUri, readDraft, subscribeToInbox } from '@/utils/receipt-inbox';
+import { listDrafts, readDraft, subscribeToInbox } from '@/utils/receipt-inbox';
+import {
+  parseScanResult,
+  pushAvailable,
+  registerPushToken,
+  type ScanResult,
+} from '@/utils/scan-notifications';
 import { prepareScan } from '@/utils/scan-request';
+import { syncScans } from '@/utils/scan-sync';
 import {
   askForReceiptReminders,
   getReceiptReminderPermission,
@@ -19,6 +26,9 @@ const native = Platform.OS === 'android' || Platform.OS === 'ios';
 type Permission = Awaited<ReturnType<typeof getReceiptReminderPermission>>;
 let permission: Permission = 'undetermined';
 let focused: { id: string } | null = null;
+let waiting: { id: string } | null = null;
+let pushRegistered = false;
+let registering: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 
 export function subscribeReminderPermission(listener: () => void) {
@@ -38,12 +48,35 @@ export function setActiveReceiptDraft(id: string) {
   };
 }
 
+// The loading screen of a receipt whose scan someone is waiting on.
+export function setScanWaitingScreen(id: string) {
+  const screen = { id };
+  waiting = screen;
+  return () => {
+    if (waiting === screen) waiting = null;
+  };
+}
+
+// Registers this launch's push token once notifications are allowed, so a
+// scan finished while the app is away can say so.
+function registerForScanResults() {
+  if (pushRegistered || registering || permission !== 'enabled' || !pushAvailable()) return;
+  registering = registerPushToken()
+    .then((registered) => {
+      pushRegistered = registered;
+    })
+    .finally(() => {
+      registering = null;
+    });
+}
+
 async function refreshPermission() {
   const next = await getReceiptReminderPermission();
   if (permission !== next) {
     permission = next;
     for (const listener of listeners) listener();
   }
+  registerForScanResults();
 }
 
 function reportReminderError(error: unknown) {
@@ -97,7 +130,18 @@ function currentDraft() {
   return AppState.currentState === 'active' ? (focused?.id ?? null) : null;
 }
 
+// The receipt this scan belongs to is open on its loading screen, which shows the result itself.
+function waitingOn(scanId: string) {
+  if (AppState.currentState !== 'active' || !waiting) return false;
+  return readDraft(waiting.id)?.scan?.id === scanId;
+}
+
 function presentation({ request }: Notifications.Notification) {
+  const scan = parseScanResult(request.content.data);
+  if (scan) {
+    void syncScans().catch(reportReminderError);
+    return visibility(!waitingOn(scan.scanId));
+  }
   const original = parseReceiptReminder(request.content.data);
   if (!original) return visibility(false);
   const updated = receiptReminderForPresentation(request.content.data, currentDraft());
@@ -133,31 +177,58 @@ export function startReceiptReminders(navigate: (href: Href) => void) {
     if (next === 'active') resume();
   });
   let lastTap = '';
+  function openReminder(draftIds: string[], token: string) {
+    if (draftIds.length > 1) {
+      navigate('/inbox');
+      return;
+    }
+    const draft = readDraft(draftIds[0]);
+    if (!draft) {
+      navigate({ pathname: '/inbox', params: { missingReceipt: token } });
+    } else if (draft.receipt) {
+      navigate({
+        pathname: '/receipt-details',
+        params: { draftId: draft.id, reminder: token },
+      });
+    } else {
+      navigate(prepareScan({ draftId: draft.id, reminder: token }));
+    }
+  }
+  // A scan result opens the draft still waiting on that scan. A retake or a
+  // retry gives a draft a new scan, so an older push finds no draft.
+  function openScanResult({ scanId, status }: ScanResult, token: string) {
+    const draft = listDrafts().find((candidate) => candidate.scan?.id === scanId);
+    if (!draft) {
+      navigate({ pathname: '/inbox', params: { staleScan: token } });
+    } else if (draft.receipt) {
+      navigate({ pathname: '/receipt-details', params: { draftId: draft.id } });
+    } else {
+      switch (status) {
+        case 'ready':
+        case 'needs_review':
+          // The loading screen fetches and saves the result, then opens the details.
+          navigate(prepareScan({ draftId: draft.id }));
+          break;
+        case 'unreadable':
+          navigate(prepareScan({ draftId: draft.id, retake: true }));
+          break;
+        case 'failed':
+          navigate(prepareScan({ draftId: draft.id, retry: scanId }));
+          break;
+      }
+    }
+  }
   function respond(response: Notifications.NotificationResponse | null) {
     if (response?.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
     const { request, date } = response.notification;
     const reminder = parseReceiptReminder(request.content.data);
-    if (!reminder) return;
+    const scan = reminder ? null : parseScanResult(request.content.data);
+    if (!reminder && !scan) return;
     const token = request.identifier + '-' + date;
     if (token === lastTap) return;
     lastTap = token;
-    if (reminder.draftIds.length > 1) {
-      navigate('/inbox');
-    } else {
-      const draft = readDraft(reminder.draftIds[0]);
-      if (!draft) {
-        navigate({ pathname: '/inbox', params: { missingReceipt: token } });
-      } else if (draft.receipt) {
-        navigate({
-          pathname: '/receipt-details',
-          params: { draftId: draft.id, reminder: token },
-        });
-      } else {
-        navigate(
-          prepareScan({ draftId: draft.id, photoUri: draftPhotoUri(draft), reminder: token }),
-        );
-      }
-    }
+    if (reminder) openReminder(reminder.draftIds, token);
+    else if (scan) openScanResult(scan, token);
     Notifications.clearLastNotificationResponse();
   }
   const taps = Notifications.addNotificationResponseReceivedListener(respond);

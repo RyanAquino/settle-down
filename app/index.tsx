@@ -21,7 +21,8 @@ async function importVerificationPhoto(mode: 'offline' | 'interrupted') {
       const photoUri = result.assets[0].uri;
       if (mode === 'interrupted') {
         // Recreate the disk state immediately before a completed import is published.
-        const draft = await createPhotoDraft(photoUri);
+        // Like an offline import, it waits in the inbox until it is opened.
+        const draft = await createPhotoDraft(photoUri, { scan: false });
         new Directory(Paths.document, 'receipt-inbox', draft.id).rename('import-' + draft.id);
         router.push('/inbox');
         return;

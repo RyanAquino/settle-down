@@ -1,9 +1,15 @@
 import { fireEvent, render, screen, userEvent, within } from '@testing-library/react-native';
 import { useLocalSearchParams } from 'expo-router';
+import { uuid } from 'expo';
+import { randomUUID } from 'node:crypto';
 import { Share } from 'react-native';
 import * as api from '@/utils/api';
+import { createPhotoDraft, saveDraft } from '@/utils/receipt-inbox';
+import { receiptSchema } from '@/utils/receipt';
 import ReceiptDetailsScreen from '../app/receipt-details';
+import { samplePhoto, setupInboxFiles } from './support/inbox-files';
 
+jest.mock('@/utils/scan-notifications', () => ({ dismissScanNotifications: jest.fn() }));
 jest.mock('@/utils/receipt-reminder-lifecycle', () => ({
   setActiveReceiptDraft: jest.fn(),
   receiptLeftForLater: jest.fn().mockResolvedValue(undefined),
@@ -21,9 +27,14 @@ jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
 jest.mock('@react-native-community/datetimepicker', () => () => null);
+jest.mock('expo-file-system', () =>
+  jest.requireActual<typeof import('./support/inbox-files')>('./support/inbox-files'),
+);
 
+setupInboxFiles();
 beforeEach(() => {
   jest.useFakeTimers();
+  jest.spyOn(uuid, 'v4').mockImplementation(randomUUID);
 });
 
 afterEach(() => {
@@ -100,8 +111,10 @@ test('the itemized preview can be shared before choosing a payer and sync reject
 });
 
 test('scanned savings use plain amounts without a currency and follow edits to the paid price', async () => {
-  jest.mocked(useLocalSearchParams).mockReturnValue({
-    data: JSON.stringify({
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  saveDraft({
+    ...draft,
+    receipt: receiptSchema.parse({
       receipt_items: [
         {
           english_name: 'Rice',
@@ -120,6 +133,7 @@ test('scanned savings use plain amounts without a currency and follow edits to t
       receipt_date: '2026-11-16T00:00:00Z',
     }),
   });
+  jest.mocked(useLocalSearchParams).mockReturnValue({ draftId: draft.id });
   jest.spyOn(globalThis, 'fetch').mockResolvedValue(response([]));
 
   await render(<ReceiptDetailsScreen />);

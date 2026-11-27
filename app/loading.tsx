@@ -1,26 +1,29 @@
-import { apiBaseUrl } from '@/utils/api';
 import { View, Text, StyleSheet, Image, Animated, Easing, Alert } from 'react-native';
-import { useLocalSearchParams, router } from 'expo-router';
-import { useEffect, useState, useRef } from 'react';
+import { useLocalSearchParams, router, useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import * as Haptics from 'expo-haptics';
 import Constants from 'expo-constants';
 import NetInfo from '@react-native-community/netinfo';
-import { File } from 'expo-file-system';
 import { theme, type } from '@/utils/theme';
-import { Entrance, PressableScale } from '@/components/motion';
-import { scanReconciledReceipt } from '@/utils/receipt-preview';
+import { Entrance, PressableScale, useBreathing } from '@/components/motion';
+import CameraScreen from './camera';
 import {
   createPhotoDraft,
   draftPhotoUri,
   readDraft,
-  removeDraft,
-  saveDraft,
+  subscribeToInbox,
   type ReceiptDraft,
 } from '@/utils/receipt-inbox';
-import { receiptLeftForLater } from '@/utils/receipt-reminder-lifecycle';
+import {
+  getReminderPermissionSnapshot,
+  receiptLeftForLater,
+  setScanWaitingScreen,
+  subscribeReminderPermission,
+} from '@/utils/receipt-reminder-lifecycle';
+import { dismissScanNotifications, pushAvailable } from '@/utils/scan-notifications';
+import { retakeScan, retryScan, syncScans, uploadScan } from '@/utils/scan-sync';
 import { useActiveReceiptDraft } from '@/utils/use-active-receipt-draft';
 import { pendingScan, releaseScan } from '@/utils/scan-request';
-import { retryApiCall } from '@/utils/retry';
 
 const scanSteps = [
   { label: 'Capture', state: 'done' },
@@ -29,240 +32,331 @@ const scanSteps = [
 ] as const;
 
 type StepState = (typeof scanSteps)[number]['state'];
+type Phase = 'uploading' | 'reading' | 'unreadable' | 'failed';
+type Leaving = { title: string; note?: string };
+
+const PHOTO_H = 260;
 
 export default function LoadingScreen() {
-  const { scanId } = useLocalSearchParams();
-  const id = typeof scanId === 'string' ? scanId : '';
+  const { request } = useLocalSearchParams();
+  const id = typeof request === 'string' ? request : '';
   return <ScanReceipt key={id} id={id} />;
+}
+
+function phaseOf(draft: ReceiptDraft | null): Phase {
+  // A saved result opens the details screen; until then it reads as before.
+  if (draft?.receipt) return 'reading';
+  switch (draft?.scan?.status) {
+    case 'queued':
+    case 'processing':
+      return 'reading';
+    case 'unreadable':
+      return 'unreadable';
+    case 'failed':
+      return 'failed';
+    case 'uploading':
+    case undefined:
+      return 'uploading';
+  }
 }
 
 function ScanReceipt({ id }: { id: string }) {
   const [input] = useState(() => pendingScan(id));
   useEffect(() => releaseScan(id), [id]);
 
-  const selection = input && !('draftId' in input) ? input : null;
-  const savedSelection = input && 'draftId' in input ? input : null;
-  const photoUri = input?.photoUri ?? '';
-  const draftId = savedSelection?.draftId ?? '';
-  const reminder = savedSelection?.reminder;
-  const importing = useRef<{ uri: string; result: Promise<ReceiptDraft> } | null>(null);
-  const [activeDraft, setActiveDraft] = useState<ReceiptDraft | null>(null);
-  useActiveReceiptDraft(draftId || activeDraft?.id);
-  const fromLibrary = selection?.fromLibrary === true;
+  const selection = input && 'photoUri' in input ? input : null;
+  const saved = input && 'draftId' in input ? input : null;
+  const reminder = saved?.reminder;
   const verifyOfflineImport =
     Constants.expoConfig?.extra?.verifyOfflineImport === true &&
     selection?.verifyOfflineImport === true;
-  const [isOffline, setIsOffline] = useState(false);
-  const [statusMessage, setStatusMessage] = useState('Reading receipt');
-  const [statusDetail, setStatusDetail] = useState('Extracting items and amounts');
-  const [needsRetake, setNeedsRetake] = useState(false);
 
-  // scanning beam animation — sweeps top to bottom and back
-  const [beam] = useState(() => new Animated.Value(0));
+  const [draftId, setDraftId] = useState(saved?.draftId ?? '');
+  const [draft, setDraft] = useState<ReceiptDraft | null>(() =>
+    saved ? readDraft(saved.draftId) : null,
+  );
+  // Set while this screen sends a photo, so the state it replaces stays hidden.
+  const [sending, setSending] = useState(false);
+  const [camera, setCamera] = useState(saved?.retake === true);
+  const [leaving, setLeaving] = useState<Leaving | null>(null);
+  const [focused, setFocused] = useState(false);
+  const importing = useRef<Promise<ReceiptDraft> | null>(null);
+  const opened = useRef(false);
+  const mounted = useRef(true);
+
+  useActiveReceiptDraft(draftId || undefined);
+  useFocusEffect(
+    useCallback(() => {
+      setFocused(true);
+      const stopWaiting = draftId ? setScanWaitingScreen(draftId) : undefined;
+      return () => {
+        setFocused(false);
+        stopWaiting?.();
+      };
+    }, [draftId]),
+  );
   useEffect(() => {
-    if (isOffline || needsRetake) return;
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(beam, {
-          toValue: 1,
-          duration: 1600,
-          easing: Easing.inOut((t) => Easing.ease(t)),
-          useNativeDriver: true,
-        }),
-        Animated.timing(beam, {
-          toValue: 0,
-          duration: 1600,
-          easing: Easing.inOut((t) => Easing.ease(t)),
-          useNativeDriver: true,
-        }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [beam, isOffline, needsRetake]);
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
+  // Follow the draft as the background scan saves each answer into it.
   useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
+    if (!draftId) return;
+    const unsubscribe = subscribeToInbox(() => setDraft(readDraft(draftId)));
+    return () => {
+      unsubscribe();
+    };
+  }, [draftId]);
 
-    async function returnToInbox(draft: ReceiptDraft | null, offline: boolean) {
-      if (draft) {
-        if (draftId && !reminder && router.canGoBack()) router.back();
-        else router.replace('/inbox');
-        await receiptLeftForLater();
-        Alert.alert(
-          offline ? 'You’re offline' : 'Couldn’t scan receipt',
-          'Your photo is in the receipt inbox. Open it when you’re ready to scan.',
-        );
-      } else {
-        const message = fromLibrary
-          ? 'The photo is in your photo library. Select it again to scan.'
-          : 'Couldn’t save the receipt to your inbox. Please retake the photo.';
-        router.replace({ pathname: '/', params: { error: message } });
-      }
-    }
+  const scanId = draft?.scan?.id;
+  useEffect(() => {
+    if (scanId) void dismissScanNotifications([scanId]);
+  }, [scanId]);
 
-    async function processPhoto() {
-      let draft: ReceiptDraft | null = null;
-      if (draftId) {
-        draft = readDraft(draftId);
-        if (!draft) {
-          router.replace(
-            reminder ? { pathname: '/inbox', params: { missingReceipt: reminder } } : '/inbox',
-          );
-          return;
-        }
-      } else {
-        if (!photoUri) {
-          router.replace('/inbox');
-          return;
-        }
-        // Keep the same import across effect replay while the large photo is copying.
-        if (importing.current?.uri !== photoUri) {
-          importing.current = { uri: photoUri, result: createPhotoDraft(photoUri) };
-        }
-        try {
-          draft = await importing.current.result;
-        } catch {
-          // Try scanning the original photo if the inbox copy failed.
-        }
-      }
-      if (signal.aborted) return;
-      setActiveDraft(draft);
-      const uri = draft ? draftPhotoUri(draft) : photoUri;
-      const details = (data: string) =>
-        router.replace({
-          pathname: '/receipt-details',
-          params: {
-            data,
-            photoUri: uri,
-            ...(draft && { draftId: draft.id }),
-            ...(reminder && { reminder }),
-          },
-        });
-      if (draft?.receipt) {
-        details(JSON.stringify(draft.receipt));
-        return;
-      }
+  // The result is in and someone is still here, so open it as before.
+  const hasReceipt = Boolean(draft?.receipt);
+  useEffect(() => {
+    if (!focused || !hasReceipt || !draftId || opened.current) return;
+    opened.current = true;
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    router.replace({
+      pathname: '/receipt-details',
+      params: { draftId, ...(reminder && { reminder }) },
+    });
+  }, [focused, hasReceipt, draftId, reminder]);
 
-      const network = verifyOfflineImport
-        ? { isConnected: false }
-        : await NetInfo.fetch().catch(() => null);
-      if (signal.aborted) return;
+  const leave = useCallback(
+    async (offline: boolean) => {
+      const title = offline ? 'You’re offline' : 'Couldn’t upload receipt';
+      setLeaving(offline ? { title, note: 'Saving offline' } : { title });
+      if (saved && !reminder && router.canGoBack()) router.back();
+      else router.replace('/inbox');
+      await receiptLeftForLater();
+      Alert.alert(
+        title,
+        'Your receipt is saved in your inbox and will be scanned once the app is back online.',
+      );
+    },
+    [saved, reminder],
+  );
+
+  // Uploads the draft's photo, or leaves it in the inbox to upload once back online.
+  const send = useCallback(
+    async (target: ReceiptDraft, offline = false) => {
+      setSending(true);
+      const network = offline ? { isConnected: false } : await NetInfo.fetch().catch(() => null);
+      if (!mounted.current) return;
       if (network?.isConnected === false) {
-        setIsOffline(true);
-        setStatusMessage('You’re offline');
-        setStatusDetail('Saving your receipt for later.');
-        await returnToInbox(draft, true);
+        await leave(true);
         return;
       }
+      const outcome = await uploadScan(target.id, 3);
+      if (!mounted.current) return;
+      setDraft(readDraft(target.id));
+      setSending(false);
+      if (outcome === 'gone') router.replace('/inbox');
+      else if (outcome === 'busy' || outcome === 'error') await leave(false);
+    },
+    [leave],
+  );
 
-      try {
-        if (!apiBaseUrl) throw new Error('EXPO_PUBLIC_API_BASE_URL is missing from this build.');
-        const headers: Record<string, string> = { 'ngrok-skip-browser-warning': 'true' };
-        const authToken = process.env.EXPO_PUBLIC_AUTH_TOKEN;
-        if (authToken) headers.Authorization = `Bearer ${authToken}`;
-        const readPhoto = () => {
-          let attempt = 0;
-          return retryApiCall(async () => {
-            if (signal.aborted) throw new Error('Receipt scan cancelled.');
-            if (++attempt > 1) {
-              setStatusMessage(`Retrying connection · ${attempt} of 3`);
-              setStatusDetail('Uploading the same receipt photo.');
-            }
-            const body = new FormData();
-            body.append('file', new File(uri));
-            const response = await fetch(`${apiBaseUrl}/api/v1/receipts/receipt-items/`, {
-              method: 'POST',
-              body,
-              headers,
-              signal,
-            });
-            if (!response.ok) throw new Error(`Receipt upload failed (HTTP ${response.status})`);
-            const data: unknown = await response.json();
-            return data;
-          });
-        };
-        const receipt = await scanReconciledReceipt(readPhoto, () => {
-          if (signal.aborted) return;
-          setStatusMessage('Reading receipt again');
-          setStatusDetail('Checking the items against the scanned total.');
-        });
-        if (signal.aborted) return;
-        if (!receipt) {
-          setNeedsRetake(true);
-          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+  useEffect(() => {
+    let cancelled = false;
+    async function start() {
+      if (selection) {
+        // Keep the same import across effect replay while the large photo is copying.
+        importing.current ??= createPhotoDraft(selection.photoUri, { scan: !verifyOfflineImport });
+        let created: ReceiptDraft;
+        try {
+          created = await importing.current;
+        } catch {
+          if (cancelled) return;
+          const message = selection.fromLibrary
+            ? 'The photo is in your photo library. Select it again to scan.'
+            : 'Couldn’t save the receipt to your inbox. Please retake the photo.';
+          router.replace({ pathname: '/', params: { error: message } });
           return;
         }
-        if (draft) {
-          try {
-            saveDraft({ ...draft, receipt });
-          } catch {
-            Alert.alert('Couldn’t save the scan', 'You can still finish this receipt now.');
-          }
-        } else {
-          Alert.alert('Couldn’t save a draft', 'You can still finish this receipt now.');
-        }
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-        details(JSON.stringify(receipt));
-      } catch (error) {
-        if (signal.aborted) return;
-        console.warn('[upload] Could not scan receipt', error);
-        await returnToInbox(draft, false);
+        if (cancelled) return;
+        setDraftId(created.id);
+        setDraft(created);
+        await send(created, verifyOfflineImport);
+        return;
+      }
+      if (!saved) {
+        router.replace('/inbox');
+        return;
+      }
+      let current = readDraft(saved.draftId);
+      if (!current) {
+        router.replace(
+          reminder ? { pathname: '/inbox', params: { missingReceipt: reminder } } : '/inbox',
+        );
+        return;
+      }
+      // A tapped failed-scan notification starts that scan again under a new ID.
+      if (saved.retry && current.scan?.id === saved.retry) {
+        current = retryScan(current.id, saved.retry) ?? current;
+      }
+      if (current.receipt) return;
+      switch (current.scan?.status) {
+        case 'queued':
+        case 'processing':
+          await syncScans();
+          return;
+        case 'unreadable':
+        case 'failed':
+          return;
+        case 'uploading':
+        case undefined:
+          // A retake replaces this photo; the camera is already open for it.
+          if (!saved.retake) await send(current);
       }
     }
-
-    void processPhoto().catch(() => {
-      if (signal.aborted) return;
+    void start().catch((error: unknown) => {
+      if (cancelled) return;
+      console.warn('[loading] Could not open receipt', error);
       Alert.alert('Couldn’t open receipt', 'Please try again.');
       if (router.canGoBack()) router.back();
       else router.replace('/');
     });
-    return () => controller.abort();
-  }, [verifyOfflineImport, photoUri, fromLibrary, draftId, reminder]);
+    return () => {
+      cancelled = true;
+    };
+  }, [selection, saved, reminder, verifyOfflineImport, send]);
 
-  // beam translateY: 0 → photoHeight, within the card
-  const PHOTO_H = 260;
-  const beamY = beam.interpolate({ inputRange: [0, 1], outputRange: [0, PHOTO_H - 2] });
-  const beamOpacity = isOffline || needsRetake ? 0 : 1;
+  async function retake(photoUri: string) {
+    if (!draft) return;
+    setCamera(false);
+    setSending(true);
+    let next: ReceiptDraft | null;
+    try {
+      next = await retakeScan(draft.id, photoUri);
+    } catch {
+      if (!mounted.current) return;
+      setSending(false);
+      Alert.alert('Couldn’t save the new photo', 'Please try again.');
+      return;
+    }
+    if (!mounted.current) return;
+    if (!next) {
+      router.replace('/inbox');
+      return;
+    }
+    setDraft(next);
+    await send(next);
+  }
 
-  if (needsRetake) {
+  function tryAgain() {
+    if (!draft?.scan) return;
+    const next = retryScan(draft.id, draft.scan.id);
+    if (next) void send(next);
+  }
+
+  if (camera) {
+    return (
+      <CameraScreen
+        onPhoto={(photoUri) => void retake(photoUri)}
+        onClose={() => setCamera(false)}
+      />
+    );
+  }
+
+  const phase = sending && !leaving ? 'uploading' : phaseOf(draft);
+  const photoUri = draft ? draftPhotoUri(draft) : (selection?.photoUri ?? '');
+
+  if (!leaving && (phase === 'unreadable' || phase === 'failed')) {
+    const unreadable = phase === 'unreadable';
     return (
       <View style={styles.container}>
-        <View style={[styles.content, styles.retakeContent]}>
-          <Image
-            accessibilityLabel="Original receipt photo"
-            source={{ uri: photoUri }}
-            style={styles.retakePhoto}
-            resizeMode="contain"
-          />
-          <Text style={styles.title}>Couldn’t verify the receipt total</Text>
-          <Text style={styles.subtitle}>
-            Retake the photo with every item, the tax, and the total visible.
-          </Text>
-          <PressableScale
-            style={styles.retakeButton}
-            testID="retake-receipt-photo"
-            onPress={() => {
-              if (activeDraft) {
-                try {
-                  removeDraft(activeDraft.id);
-                } catch {
-                  Alert.alert('Couldn’t discard the photo', 'Please try again.');
-                  return;
-                }
-              }
-              if (draftId) router.dismissTo('/');
-              else if (router.canGoBack()) router.back();
-              else router.replace('/');
-            }}
-          >
-            <Text style={styles.retakeButtonText}>Retake photo</Text>
-          </PressableScale>
+        <View style={[styles.content, styles.resultContent]}>
+          <Entrance distance={18} style={styles.resultPhotoWrap}>
+            <Image
+              accessibilityLabel="Original receipt photo"
+              source={{ uri: photoUri }}
+              style={styles.resultPhoto}
+              resizeMode="contain"
+            />
+          </Entrance>
+          <Entrance delay={120}>
+            <Text style={styles.title}>
+              {unreadable ? 'Couldn’t read the receipt' : 'Couldn’t finish scanning'}
+            </Text>
+          </Entrance>
+          <Entrance delay={180}>
+            <Text style={styles.subtitle}>
+              {unreadable
+                ? 'Retake the photo with every item, the tax, and the total visible.'
+                : 'Your photo is still saved. Try scanning it again.'}
+            </Text>
+          </Entrance>
+          <Entrance delay={240} style={styles.resultActions}>
+            <PressableScale
+              style={styles.primaryButton}
+              haptic="medium"
+              testID={unreadable ? 'retake-receipt-photo' : 'retry-receipt-scan'}
+              onPress={unreadable ? () => setCamera(true) : tryAgain}
+            >
+              <Text style={styles.primaryButtonText}>
+                {unreadable ? 'Retake photo' : 'Try again'}
+              </Text>
+            </PressableScale>
+          </Entrance>
         </View>
       </View>
     );
   }
+
+  return <ScanProgress reading={phase === 'reading'} photoUri={photoUri} leaving={leaving} />;
+}
+
+function ScanProgress({
+  reading,
+  photoUri,
+  leaving,
+}: {
+  reading: boolean;
+  photoUri: string;
+  leaving: Leaving | null;
+}) {
+  const scanning = !leaving;
+  const permission = useSyncExternalStore(
+    subscribeReminderPermission,
+    getReminderPermissionSnapshot,
+    getReminderPermissionSnapshot,
+  );
+  const [askedToNotify, setAskedToNotify] = useState(false);
+
+  // scanning beam animation - sweeps top to bottom and back
+  const [beam] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    if (!scanning) return;
+    const sweep = (toValue: number) =>
+      Animated.timing(beam, {
+        toValue,
+        duration: 1600,
+        easing: Easing.inOut((t) => Easing.ease(t)),
+        useNativeDriver: true,
+      });
+    const loop = Animated.loop(Animated.sequence([sweep(1), sweep(0)]));
+    loop.start();
+    return () => loop.stop();
+  }, [beam, scanning]);
+
+  // beam translateY: 0 → photoHeight, within the card
+  const beamY = beam.interpolate({ inputRange: [0, 1], outputRange: [0, PHOTO_H - 2] });
+  const beamOpacity = scanning ? 1 : 0;
+  const title = leaving?.title ?? (reading ? 'Reading receipt' : 'Uploading receipt');
+  const detail = leaving
+    ? 'Saving your receipt for later.'
+    : reading
+      ? 'You can lock your phone or scan another'
+      : 'Sending your photo';
+  // Push reaches only some installations, and only once notifications are allowed.
+  const offerNotify = pushAvailable() && permission === 'undetermined' && !askedToNotify;
 
   return (
     <View style={styles.container}>
@@ -277,93 +371,80 @@ function ScanReceipt({ id }: { id: string }) {
           {/* scan beam overlay */}
           <Animated.View
             pointerEvents="none"
-            style={[
-              styles.beam,
-              {
-                opacity: beamOpacity,
-                transform: [{ translateY: beamY }],
-              },
-            ]}
+            style={[styles.beam, { opacity: beamOpacity, transform: [{ translateY: beamY }] }]}
           />
           {/* subtle top tint that follows the beam */}
           <Animated.View
             pointerEvents="none"
-            style={[
-              styles.beamTint,
-              {
-                opacity: beamOpacity,
-                transform: [{ translateY: beamY }],
-              },
-            ]}
+            style={[styles.beamTint, { opacity: beamOpacity, transform: [{ translateY: beamY }] }]}
           />
         </Entrance>
 
         <Entrance delay={120}>
-          <Text style={styles.title}>{statusMessage}</Text>
+          <Text style={styles.title}>{title}</Text>
         </Entrance>
         <Entrance delay={180}>
-          <Text style={styles.subtitle}>{statusDetail}</Text>
+          <Text style={styles.subtitle}>{detail}</Text>
         </Entrance>
 
         {/* 3-step progress */}
         <Entrance delay={240} style={styles.steps}>
-          {scanSteps.map((s, i) => (
-            <StepItem
-              key={s.label}
-              label={s.label}
-              state={isOffline ? 'pending' : s.state}
-              isLast={i === scanSteps.length - 1}
-            />
+          {scanSteps.map((s) => (
+            <StepItem key={s.label} label={s.label} state={scanning ? s.state : 'pending'} />
           ))}
         </Entrance>
 
-        {isOffline && <Text style={styles.offlineNote}>Saving offline</Text>}
+        {/* Room for the actions is kept from the start, so nothing moves when they appear. */}
+        <View style={styles.waitingActions}>
+          {leaving?.note ? (
+            <Text style={styles.offlineNote}>{leaving.note}</Text>
+          ) : reading && !leaving ? (
+            <Entrance distance={8} style={styles.actionStack}>
+              <PressableScale
+                style={styles.primaryButton}
+                haptic="light"
+                testID="scan-another-receipt"
+                onPress={() => router.dismissTo('/')}
+              >
+                <Text style={styles.primaryButtonText}>Scan another</Text>
+              </PressableScale>
+              {offerNotify ? (
+                <PressableScale
+                  style={styles.secondaryButton}
+                  testID="notify-when-ready"
+                  onPress={() => {
+                    setAskedToNotify(true);
+                    void receiptLeftForLater();
+                  }}
+                >
+                  <Text style={styles.secondaryButtonText}>Notify me when it’s ready</Text>
+                </PressableScale>
+              ) : askedToNotify && permission === 'enabled' ? (
+                <View style={styles.notice}>
+                  <Text style={styles.noticeText}>We’ll notify you when it’s ready.</Text>
+                </View>
+              ) : null}
+            </Entrance>
+          ) : null}
+        </View>
       </View>
     </View>
   );
 }
 
-function StepItem({ label, state, isLast }: { label: string; state: StepState; isLast: boolean }) {
+function StepItem({ label, state }: { label: string; state: StepState }) {
   // The active step breathes so the user's eye lands on "what's happening now".
-  const [pulse] = useState(() => new Animated.Value(1));
-  useEffect(() => {
-    if (state !== 'active') {
-      pulse.setValue(1);
-      return;
-    }
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulse, {
-          toValue: 1.45,
-          duration: 700,
-          easing: Easing.inOut((t) => Easing.ease(t)),
-          useNativeDriver: true,
-        }),
-        Animated.timing(pulse, {
-          toValue: 1,
-          duration: 700,
-          easing: Easing.inOut((t) => Easing.ease(t)),
-          useNativeDriver: true,
-        }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [state, pulse]);
-
+  const pulse = useBreathing(state === 'active');
   return (
     <View style={styles.stepItem}>
-      <View style={styles.stepDotWrap}>
-        <Animated.View
-          style={[
-            styles.stepDot,
-            state === 'done' && styles.stepDotDone,
-            state === 'active' && styles.stepDotActive,
-            state === 'active' && { transform: [{ scale: pulse }] },
-          ]}
-        />
-        {!isLast && <View style={styles.stepConnector} />}
-      </View>
+      <Animated.View
+        style={[
+          styles.stepDot,
+          state === 'done' && styles.stepDotDone,
+          state === 'active' && styles.stepDotActive,
+          state === 'active' && { transform: [{ scale: pulse }] },
+        ]}
+      />
       <Text
         style={[
           styles.stepLabel,
@@ -390,21 +471,15 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 420,
   },
-  retakeContent: { flex: 1, justifyContent: 'center' },
-  retakePhoto: {
+  resultContent: { flex: 1, justifyContent: 'center' },
+  resultPhotoWrap: { width: '100%', height: '48%', marginBottom: 24 },
+  resultPhoto: {
     width: '100%',
-    height: '48%',
+    height: '100%',
     borderRadius: theme.radiusSm,
     backgroundColor: theme.surface,
-    marginBottom: 24,
   },
-  retakeButton: {
-    paddingHorizontal: 24,
-    paddingVertical: 14,
-    borderRadius: theme.radius,
-    backgroundColor: theme.ink,
-  },
-  retakeButtonText: { ...type.body, color: theme.surface },
+  resultActions: { alignSelf: 'stretch' },
   photoCard: {
     width: 200,
     backgroundColor: '#fff',
@@ -471,10 +546,6 @@ const styles = StyleSheet.create({
     gap: 8,
     minWidth: 56,
   },
-  stepDotWrap: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   stepDot: {
     width: 8,
     height: 8,
@@ -491,9 +562,6 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.35,
     shadowRadius: 6,
   },
-  stepConnector: {
-    display: 'none', // dots-only; spacing via gap
-  },
   stepLabel: {
     fontSize: 12,
     color: theme.ink,
@@ -509,10 +577,35 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
 
+  // Two buttons and the gap between them.
+  waitingActions: { alignSelf: 'stretch', alignItems: 'stretch', marginTop: 36, minHeight: 110 },
+  actionStack: { gap: 10 },
+  primaryButton: {
+    minHeight: 50,
+    paddingHorizontal: 24,
+    borderRadius: theme.radius,
+    backgroundColor: theme.ink,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  primaryButtonText: { ...type.body, color: theme.surface },
+  secondaryButton: {
+    minHeight: 50,
+    paddingHorizontal: 24,
+    borderRadius: theme.radius,
+    backgroundColor: theme.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  secondaryButtonText: { ...type.body, color: theme.ink },
+  notice: { minHeight: 50, alignItems: 'center', justifyContent: 'center' },
+  noticeText: { ...type.label, color: theme.inkMuted, textAlign: 'center' },
   offlineNote: {
-    marginTop: 24,
     fontSize: 13,
     color: theme.warn,
     fontWeight: '500',
+    textAlign: 'center',
   },
 });

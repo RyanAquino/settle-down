@@ -1,5 +1,5 @@
 import Constants from 'expo-constants';
-import { apiBaseUrl as configuredApiBaseUrl } from '@/utils/api';
+import { apiBaseUrl as configuredApiBaseUrl, apiHeaders } from '@/utils/api';
 import {
   View,
   Text,
@@ -37,7 +37,6 @@ import {
   groupsSchema,
   needsReview,
   usersSchema,
-  parseReceipt,
   parseReceiptAmount,
   printedPrice,
   receiptTotals,
@@ -56,6 +55,7 @@ import {
   type ReceiptEdits,
 } from '@/utils/receipt-inbox';
 import { receiptLeftForLater } from '@/utils/receipt-reminder-lifecycle';
+import { dismissScanNotifications } from '@/utils/scan-notifications';
 import { useActiveReceiptDraft } from '@/utils/use-active-receipt-draft';
 import { retryApiCall } from '@/utils/retry';
 import { previewReceipt, reconcileReceipt } from '@/utils/receipt-preview';
@@ -113,9 +113,8 @@ export default function ReceiptDetailsScreen() {
   const draft = useMemo(() => (draftId ? readDraft(draftId) : null), [draftId]);
   const receipt = useMemo(() => {
     if (params.useMockData === 'true') return sampleReceipt();
-    if (draftId && !draft) return null;
-    return draft?.receipt ?? parseReceipt(params.data);
-  }, [draftId, draft, params.useMockData, params.data]);
+    return draft?.receipt ?? null;
+  }, [draft, params.useMockData]);
   useEffect(() => {
     if (reminder && draftId && !draft) {
       router.replace({ pathname: '/inbox', params: { missingReceipt: reminder } });
@@ -138,14 +137,10 @@ export default function ReceiptDetailsScreen() {
       </View>
     );
   }
-  const photoUri = draft
-    ? draftPhotoUri(draft)
-    : typeof params.photoUri === 'string'
-      ? params.photoUri
-      : '';
+  const photoUri = draft ? draftPhotoUri(draft) : '';
   return (
     <ReceiptEditor
-      key={draftId || String(params.data ?? 'sample')}
+      key={draftId || 'sample'}
       apiBaseUrl={
         Constants.expoConfig?.extra?.verifyMissingBackend === true &&
         params.verifyMissingBackend === 'true'
@@ -175,6 +170,11 @@ function ReceiptEditor({
 }) {
   useActiveReceiptDraft(draft?.id);
   const insets = useSafeAreaInsets();
+  // Opening a receipt clears its own scan-result notification, and no other.
+  const scanId = draft?.scan?.id;
+  useEffect(() => {
+    if (scanId) void dismissScanNotifications([scanId]);
+  }, [scanId]);
   // Hydrate before mounting the editor. The initial roster download must never reset
   // a saved payer or assignment while the receipt is reopening.
   const [edits, setEdits] = useState<ReceiptEdits>(
@@ -290,12 +290,9 @@ function ReceiptEditor({
       setIsLoadingUsers(true);
       setRosterVerified(false);
       try {
-        const authToken = process.env.EXPO_PUBLIC_AUTH_TOKEN;
-        const headers: Record<string, string> = { 'ngrok-skip-browser-warning': 'true' };
-        if (authToken) headers.Authorization = `Bearer ${authToken}`;
         const response = await retryApiCall(() =>
           fetch(`${apiBaseUrl}/api/v1/settle-up/users/?group_id=${encodeURIComponent(groupId)}`, {
-            headers,
+            headers: apiHeaders(),
           }),
         );
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -332,11 +329,8 @@ function ReceiptEditor({
       setGroupsError(null);
       setGroupsFetchAttempts((p) => (isAutoRetry ? p + 1 : 1));
       try {
-        const authToken = process.env.EXPO_PUBLIC_AUTH_TOKEN;
-        const headers: Record<string, string> = { 'ngrok-skip-browser-warning': 'true' };
-        if (authToken) headers.Authorization = `Bearer ${authToken}`;
         const response = await retryApiCall(() =>
-          fetch(`${apiBaseUrl}/api/v1/settle-up/groups/`, { headers }),
+          fetch(`${apiBaseUrl}/api/v1/settle-up/groups/`, { headers: apiHeaders() }),
         );
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const { items } = groupsSchema.parse(await response.json());
@@ -505,18 +499,11 @@ function ReceiptEditor({
         receipt_image_url: shopInfo.receipt_image_url,
       };
 
-      const authToken = process.env.EXPO_PUBLIC_AUTH_TOKEN;
-      const headers: { [key: string]: string } = {
-        'ngrok-skip-browser-warning': 'true',
-        'Content-Type': 'application/json',
-      };
-      if (authToken) headers.Authorization = `Bearer ${authToken}`;
-
       // The create endpoint has no idempotency key. A lost response may still have
       // created the transaction, so only send once per explicit submission.
       const response = await fetch(`${apiBaseUrl}/api/v1/settle-up/transactions/`, {
         method: 'POST',
-        headers,
+        headers: apiHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload),
       });
       if (response.status >= 500 || response.status === 408)
@@ -535,6 +522,7 @@ function ReceiptEditor({
         } catch {
           message += ' Couldn’t remove the local draft. Discard it from the inbox.';
         }
+        if (draft.scan) void dismissScanNotifications([draft.scan.id]);
       }
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       Alert.alert('Synced', message, [{ text: 'OK', onPress: () => router.back() }]);

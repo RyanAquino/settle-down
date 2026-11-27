@@ -5,10 +5,9 @@ import {
   applyAllocation,
   needsReview,
   printedPrice,
-  readReceipt,
+  receiptSchema,
   type ReceiptData,
 } from '@/utils/receipt';
-import { scanReconciledReceipt } from '@/utils/receipt-preview';
 import {
   finalCosts,
   listPrices,
@@ -17,11 +16,7 @@ import {
   reviewScan,
 } from './support/sugi-receipt';
 
-const parse = (value: unknown): ReceiptData => {
-  const receipt = readReceipt(value);
-  if (!receipt) throw new Error('receipt did not parse');
-  return receipt;
-};
+const parse = (value: unknown): ReceiptData => receiptSchema.parse(value);
 
 test('responses from older and newer backends both parse', () => {
   const { adjustments, tax_lines, reconciliation, decimal_places, ...legacy } = reconciledScan;
@@ -96,24 +91,6 @@ test('the correction request carries the receipt as printed and the chosen items
   const legacy = parse({ ...reconciledScan, tax_lines: undefined, decimal_places: undefined });
   expect(allocationRequest(legacy, []).tax_lines).toEqual([]);
   expect(allocationRequest(legacy, []).decimal_places).toBe(0);
-});
-
-test('a backend that reconciles receipts is not asked to read the photo again', async () => {
-  const read = jest.fn().mockResolvedValue(reviewScan);
-  const onRetry = jest.fn();
-
-  const receipt = await scanReconciledReceipt(read, onRetry);
-
-  expect(receipt?.reconciliation?.status).toBe('needs_review');
-  expect(read).toHaveBeenCalledTimes(1);
-  expect(onRetry).not.toHaveBeenCalled();
-
-  // An older backend whose items do not add up is still read twice, then rejected.
-  const { reconciliation, ...unreconciled } = reviewScan;
-  const legacyRead = jest.fn().mockResolvedValue(unreconciled);
-  expect(await scanReconciledReceipt(legacyRead, onRetry)).toBeNull();
-  expect(legacyRead).toHaveBeenCalledTimes(2);
-  expect(reconciliation.status).toBe('needs_review');
 });
 
 test('deductions describe their items and sign in a few words', () => {
