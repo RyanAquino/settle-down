@@ -7,12 +7,15 @@ It's built with Expo (SDK 58), React Native and Expo Router, and runs on iOS and
 ## How it works
 
 ```
-Camera / Library  →  Loading (upload + OCR)  →  Receipt details  →  Settle Up
-   app/camera.tsx       app/loading.tsx         app/receipt-details.tsx
+Camera / Library  →  Loading (upload, then wait)  →  Receipt details  →  Settle Up
+   app/camera.tsx       app/loading.tsx               app/receipt-details.tsx
 ```
 
 1. **Capture** (`app/index.tsx`, `app/camera.tsx`): take a photo of the receipt or pick one from your photo library.
-2. **Read** (`app/loading.tsx`): the photo is uploaded to the backend, which extracts the shop name, date, items, tax and total. The upload makes up to 3 attempts with exponential backoff.
+2. **Read** (`app/loading.tsx`): the photo is saved to the inbox and uploaded to the backend, which reads the shop name, date, items, tax and total in the background.
+   The upload makes up to 3 attempts with exponential backoff.
+   Once the backend has accepted the photo, you can wait, lock your phone, or tap **Scan another**; the result opens by itself if you are still on the screen, and otherwise waits in the inbox.
+   A photo the backend couldn't read offers a retake, and a scan that couldn't finish offers **Try again**.
 3. **Assign** (`app/receipt-details.tsx`):
    - choose a Settle Up group and who paid
    - assign an item to one member, mark it **Shared** across the group, or use **Split…** to divide it among selected members equally or by quantity
@@ -23,9 +26,20 @@ Camera / Library  →  Loading (upload + OCR)  →  Receipt details  →  Settle
 
 ### Receipt inbox and offline behavior
 
-Open **Inbox** from the camera to pick up an unfinished receipt. Camera captures and library selections are copied to app storage before scanning. If you are offline or the upload fails, open the saved photo from the inbox when you are online.
+Open **Inbox** from the camera to pick up an unfinished receipt.
+Each receipt shows where its scan stands: Uploading, Reading, Ready, Needs review, Couldn’t read, or Try again.
+Camera captures and library selections are copied to app storage before they are uploaded.
+If you are offline or the upload fails, the photo waits in the inbox and uploads by itself whenever the app is open and online.
+The app checks on receipts being read when it starts and when it comes back to the foreground, and saves each result into its receipt before the backend forgets it.
 
 Scanned drafts save edits, the selected group, payer, and item assignments on this device as you work. Tap **Save for later** to return to the inbox, or reopen the draft after leaving the app. A confirmed Settle Up submission or an explicit **Discard** removes the draft and its inbox photo.
+
+### Scan notifications
+
+In Expo Go on iOS, the waiting screen offers **Notify me when it’s ready** while notifications have not been allowed yet.
+Once notifications are allowed, the app registers its push token with the backend on every launch, and the backend sends a push when a scan finishes.
+Tapping it opens the receipt, the camera to retake an unreadable photo, or a new scan of one that failed.
+Native builds and Android pick results up when the app opens instead, because they cannot receive push.
 
 ### Receipt reminders in Expo Go
 
@@ -56,20 +70,28 @@ components/
   motion.tsx           Entrance / PressableScale animation primitives
 utils/
   theme.ts             Colors, type scale, shadows, per-user color mapping
+  receipt-inbox.ts     Saved drafts, their photos and their background scans
+  scan-sync.ts         Uploads waiting photos and picks up finished scans
 ```
 
 ## Backend API
 
 The app needs a backend. It reads the backend's base URL from `EXPO_PUBLIC_API_BASE_URL` and calls these endpoints:
 
-| Method | Endpoint                              | Purpose                                                                   |
-| ------ | ------------------------------------- | ------------------------------------------------------------------------- |
-| `POST` | `/api/v1/receipts/receipt-items/`     | Upload a receipt image (multipart `file`) and get back the parsed receipt |
-| `GET`  | `/api/v1/settle-up/groups/`           | List Settle Up groups                                                     |
-| `GET`  | `/api/v1/settle-up/users/?group_id=…` | List the members of a group                                               |
-| `POST` | `/api/v1/settle-up/transactions/`     | Create the split transaction                                              |
+| Method   | Endpoint                              | Purpose                                                                                   |
+| -------- | ------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `PUT`    | `/api/v1/receipts/scans/{scan_id}`    | Upload a receipt photo (multipart `file` and `captured_at`) under a scan ID the app chose |
+| `GET`    | `/api/v1/receipts/scans/{scan_id}`    | Check a scan; once it is finished, the answer carries the parsed receipt                  |
+| `DELETE` | `/api/v1/receipts/scans/{scan_id}`    | Forget a scan whose result is saved, or whose receipt was submitted or discarded          |
+| `PUT`    | `/api/v1/receipts/push-token`         | Register this installation's Expo push token                                              |
+| `POST`   | `/api/v1/receipts/allocations/`       | Recalculate a receipt with the discount and points lines a person corrected               |
+| `GET`    | `/api/v1/settle-up/groups/`           | List Settle Up groups                                                                     |
+| `GET`    | `/api/v1/settle-up/users/?group_id=…` | List the members of a group                                                               |
+| `POST`   | `/api/v1/settle-up/transactions/`     | Create the split transaction                                                              |
 
-If `EXPO_PUBLIC_AUTH_TOKEN` is set, every request includes it as `Authorization: Bearer <token>`. Every request also sends `ngrok-skip-browser-warning`, so the backend can be exposed through an ngrok tunnel.
+Every request sends `ngrok-skip-browser-warning`, so the backend can be exposed through an ngrok tunnel.
+If `EXPO_PUBLIC_AUTH_TOKEN` is set, every request includes it as `Authorization: Bearer <token>`.
+Every request also sends `X-Installation-Id`, a random UUID made once per installation, which the backend uses as the owner of the scans and the push token.
 
 ## Getting started
 
