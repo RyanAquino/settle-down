@@ -258,7 +258,7 @@ search using the accessibility label `close` when present, and navigate through
   acknowledgement in the editor. With two receipts, check one grouped morning
   request, tap the grouped banner to open the inbox, and verify that only the
   other receipt is presented while editing. Discard one receipt and inspect the
-  remaining schedules. Long-press **Test reminder in 8 seconds** to capture the
+  remaining schedules. Long-press **Test reminder in 20 seconds** to capture the
   final receipt, discard it and press Home. The simulator schedules that captured
   notification on backgrounding. Tap its banner to check the stale-receipt
   message and empty schedule.
@@ -274,8 +274,10 @@ search using the accessibility label `close` when present, and navigate through
 
 In a CI build, **Inspect reminder schedule** reads iOS’s pending notification
 requests. The time-zone rows resolve the stored calendar trigger in each named
-zone. **Test reminder in 8 seconds** sends a separate local notification through
-normal delivery and tap handling. **Move receipt to two days ago** updates the
+zone. **Test reminder in 20 seconds** sends a separate local notification through
+normal delivery and tap handling.
+The delay leaves a flow time to open a receipt first, since Maestro waits for the inbox to settle after each tap.
+**Move receipt to two days ago** updates the
 only draft’s saved date and morning deadline, which triggers normal scheduling.
 
 ### Inline screenshots and replay clips
