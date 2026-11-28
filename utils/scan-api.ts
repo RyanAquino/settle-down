@@ -27,9 +27,16 @@ export type ScanResponse =
   // No usable answer: offline, a timeout, an unexpected status or body.
   | { kind: 'error' };
 
-const uploadTimeout = 60_000;
 const requestTimeout = 15_000;
 const defaultRetryAfter = 10_000;
+
+// Photos upload at full quality, often 5 to 12 MB, and an upload cannot resume.
+// A fixed limit would cut a large photo on a slow uplink off at the same point on
+// every try, so the limit grows with the photo: enough for about 0.5 Mbps, plus
+// time for the answer, and never less than a minute.
+const slowestUplink = 64 * 1024;
+const uploadTimeout = (photo: File) =>
+  Math.max(60_000, requestTimeout + Math.ceil((photo.size / slowestUplink) * 1000));
 
 const scanUrl = (scanId: string) =>
   `${apiBaseUrl}/api/v1/receipts/scans/${encodeURIComponent(scanId)}`;
@@ -87,11 +94,16 @@ async function scanResponse(scanId: string, send: () => Promise<Response>): Prom
 // again is safe: the backend answers with the scan it already has.
 export function putScan(scanId: string, photoUri: string, capturedAt: string) {
   return scanResponse(scanId, () => {
+    const photo = new File(photoUri);
     const body = new FormData();
-    body.append('file', new File(photoUri));
+    body.append('file', photo);
     body.append('captured_at', capturedAt);
     // fetch sets the multipart Content-Type with its boundary.
-    return request(scanUrl(scanId), { method: 'PUT', headers: apiHeaders(), body }, uploadTimeout);
+    return request(
+      scanUrl(scanId),
+      { method: 'PUT', headers: apiHeaders(), body },
+      uploadTimeout(photo),
+    );
   });
 }
 

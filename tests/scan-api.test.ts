@@ -180,6 +180,27 @@ test('a request with no answer gives up after its timeout', async () => {
   expect(fetch).toHaveBeenCalledTimes(2);
 });
 
+test('a large photo gets as long as a slow uplink needs before its upload gives up', async () => {
+  jest.useFakeTimers();
+  // A full-quality 8 MiB photo needs 128 seconds at 64 KiB a second, plus 15 for the answer.
+  jest.spyOn(File.prototype, 'size', 'get').mockReturnValue(8 * 1024 * 1024);
+  let aborted = false;
+  jest.spyOn(globalThis, 'fetch').mockImplementation(
+    (_, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          aborted = true;
+          reject(new Error('aborted'));
+        });
+      }),
+  );
+  const upload = putScan(scanId, 'file:///inbox/photo.jpg', capturedAt);
+  await jest.advanceTimersByTimeAsync(142_999);
+  expect(aborted).toBe(false);
+  await jest.advanceTimersByTimeAsync(1);
+  expect(await upload).toEqual({ kind: 'error' });
+});
+
 test('network failures and refusals leave deletes and tokens for later', async () => {
   jest
     .spyOn(globalThis, 'fetch')
