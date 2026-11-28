@@ -207,6 +207,26 @@ test('a tax-included receipt shows the tax its prices hold, not the 0 added on t
   expect(screen.getByTestId('receipt-tax-amount')).toHaveTextContent('incl. ¥56');
 });
 
+test('the tax a cents receipt holds is rounded to the cent it is closest to', async () => {
+  // ₱18.90 at 12% included holds 1890 × 12 / 112 = 202.5 centavos, so ₱2.03.
+  await openScanned(
+    {
+      ...lawson,
+      receipt_items: [
+        { english_name: 'Pandesal', japanese_name: '', item_order: 1, cost: 18.9, quantity: 1 },
+      ],
+      tax_percentage: 12,
+      total_amount: 18.9,
+      tax_lines: [],
+      decimal_places: 2,
+      currency: 'PHP',
+    },
+    [ph],
+  );
+  expect(screen.getByText('Tax included')).toBeOnTheScreen();
+  expect(screen.getByTestId('receipt-tax-amount')).toHaveTextContent('incl. ₱2.03');
+});
+
 test('tax added on top still shows the amount added', async () => {
   // 620 + 8% is 669.6, rounded to 670 yen on the receipt.
   await openScanned({ ...lawson, total_amount: 670, tax_lines: [], currency: 'JPY' });

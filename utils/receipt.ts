@@ -236,7 +236,10 @@ export function includedTax(receipt: ReceiptData, taxPercentage: number, currenc
     return printed.reduce((sum, amount) => sum + amount, 0);
   }
   const scale = 10 ** (receipt.decimal_places ?? moneyDigits(currency));
-  return Math.round((total * scale * taxPercentage) / (100 + taxPercentage)) / scale;
+  // The total in whole minor units first: 4.06 × 100 is 405.99999999999994, which
+  // would round a tax of exactly half a cent down instead of up.
+  const units = Math.round(total * scale);
+  return Math.round((units * taxPercentage) / (100 + taxPercentage)) / scale;
 }
 
 // The printed price of a line: `list_price` from backends that report it,

@@ -213,6 +213,16 @@ test('without printed tax, or at an edited rate, the included tax is what the ra
   expect(includedTax(cents, 8, null)).toBe(0.8);
 });
 
+test.each([
+  // A total in cents is not exact in binary: 4.06 × 100 is 405.99999999999994.
+  [4.06, 12, 0.44],
+  [18.9, 12, 2.03],
+  [39.62, 12, 4.25],
+])('%d at %d%% included holds its tax rounded to the closest cent, %d', (total, rate, tax) => {
+  const pesos = { ...lawson, total_amount: total, tax_lines: [], decimal_places: 2 };
+  expect(includedTax(pesos, rate, 'PHP')).toBe(tax);
+});
+
 test.each([0, -1, NaN])('no rate (%d) means no included tax', (rate) => {
   expect(includedTax(lawson, rate, 'JPY')).toBeNull();
   expect(includedTax({ ...lawson, total_amount: 0 }, 8, 'JPY')).toBeNull();
