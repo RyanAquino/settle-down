@@ -33,6 +33,9 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   After the backend accepts the photo (`202`) it shows "Reading receipt" with **Scan another**, and **Notify me when it’s ready** where push can arrive.
   It follows the draft as the sync loop saves answers into it, and `replace`s to `/receipt-details?draftId=` when the result arrives while it is focused.
   An `unreadable` scan offers a retake in place (the same draft, a new scan ID); a `failed` one offers **Try again** (the same photo, a new scan ID).
+  A notification tap can put another screen on top of it, and `router` acts on the top screen, so it never navigates while covered.
+  An upload that fails meanwhile is handled once it is back on top, unless the photo has gone up by then.
+  A draft submitted or discarded on another screen takes this one out of the history (a `POP` dispatched from its own navigation), or, while it is on top, replaces it with the inbox and its "already submitted or discarded" notice.
 - `inbox.tsx` lists drafts with their scan status (`draftStatus`) and refreshes on every inbox change.
 - `receipt-details.tsx` is the large screen (~1700 lines).
   It opens a saved draft (`draftId`), or inline mock data when `useMockData=true`.
@@ -50,6 +53,7 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
 - `utils/scan-sync.ts` is a single-flight loop started by the root layout.
   It runs on launch, on return to the foreground, on a NetInfo reconnect and (debounced) on inbox changes, and polls from 2 to 10 seconds while a scan is queued or processing.
   It uploads drafts still `uploading`, checks queued and processing scans, saves results, and then deletes the server scan through the persisted list in `utils/scan-deletes.ts`.
+  An upload a screen starts with `uploadScan` hands back to the loop's timer whatever it ends with, so a failed or refused upload is tried again after its backoff or `Retry-After`.
   A `404`, or a `410` for the draft's current scan, moves the photo to a new scan ID with the same `capturedAt`; a `503` or `429` pauses every request until its `Retry-After`.
 - `utils/scan-notifications.ts` parses `scan-result` pushes, registers the Expo push token and dismisses one receipt's delivered notifications.
   Push is available only on iOS in Expo Go (`pushAvailable`); native builds set `enableRemoteNotifications: false` and have no FCM config.
@@ -64,7 +68,7 @@ The installation ID (`utils/installation.ts`) is a UUID stored once in the docum
 - **Item cost is the line total.** `cost` from the API already includes quantity, so never multiply it by `quantity` when computing subtotals or splits.
 - **Discounts are allocated on the server.** From a backend that reports `reconciliation`, `cost` is each line's share after every discount, coupon, points and surcharge, and `list_price` is the printed price. While `reconciliation.status` is not `reconciled`, every `cost` is 0 so nothing can be split, and the details screen shows printed prices and the **Discounts & points** review. Corrections go to `POST /api/v1/receipts/allocations/` (`utils/receipt-recalculation.ts`) and the result is stored in the draft as `edits.allocation`, with `edits.adjustments` the corrected lines; sync stays blocked while they are out of step. Never compute deduction shares in the app: the rules live in the backend.
 - **A scan answer never outlives its draft.** Every saved server answer re-reads the draft in the same synchronous step and applies only while the draft still waits on that scan ID, so a late answer cannot bring back a discarded or submitted draft or overwrite a retake. `saveDraft` throws for a removed draft for the same reason.
-- **A retake or a retry is a new scan ID.** Scans are immutable on the server; reusing an ID for different bytes is a `409`. `removeDraft`, retakes and retries queue a delete for the scan they leave behind.
+- **A retake or a retry is a new scan ID.** Scans are immutable on the server; reusing an ID for different bytes is a `409`. `removeDraft`, retakes and retries queue a delete for the scan they leave behind, and retakes and retries also dismiss its delivered push, which a tap would otherwise report as submitted or discarded.
 - **Per-item state is keyed by `item_order`, not array index.** This covers `userSelections`, `costInputs` and React keys. Items are sorted by `item_order` once on init.
 - **Amounts display in the selected group's currency.** `GET /groups/` returns each group's ISO `currency`, and `formatMoney` in `receipt-details.tsx` formats with `Intl` `symbol` style (`¥`, `NT$`, `HK$`). Whole amounts drop `.00`. Until a group is selected, amounts are plain numbers with no symbol. Don't hardcode a currency symbol.
 - **Multipart upload:** SDK 56+ replaced the global `fetch` with `expo/fetch`. Its FormData doesn't accept React Native's `{ uri, type, name }` objects, so append `new File(uri)` from `expo-file-system`. Never set `Content-Type` manually on multipart requests, because fetch has to add the boundary itself.
