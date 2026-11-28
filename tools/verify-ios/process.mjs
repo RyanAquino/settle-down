@@ -156,5 +156,15 @@ export async function resetScenario({
   await runCommand('xcrun', ['simctl', 'uninstall', udid, appId], { allowFailure: true, signal });
   await resetFixture('/__reset', { token, body: { preset: fixture, phase }, signal });
   await runCommand('xcrun', ['simctl', 'install', udid, appPath], { signal });
+  await grantCameraBeforeLaunch(udid, appId, (args) => runCommand('xcrun', args, { signal }));
   await runCommand('xcrun', ['simctl', 'launch', udid, appId], { signal });
+}
+
+// The app asks for the camera and then notifications the first time it opens. On
+// iOS a permission prompt left open outlives the app, so the next launchApp would
+// find it still covering the screen. Granting the camera first leaves only the
+// notification prompt, which Maestro answers from launchApp's permissions.all, and
+// launchApp still sets the camera as each flow asks.
+export function grantCameraBeforeLaunch(udid, appId, xcrun) {
+  return xcrun(['simctl', 'privacy', udid, 'grant', 'camera', appId]);
 }

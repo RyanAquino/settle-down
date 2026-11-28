@@ -37,7 +37,13 @@ test('a fresh device imports into Photos before warming the driver on the app wi
   const stages = h.calls
     .slice(1)
     .map(({ command, args }) =>
-      command === 'maestro' ? 'hierarchy' : args[1] === 'launch' ? args[3] : args[1],
+      command === 'maestro'
+        ? 'hierarchy'
+        : args[1] === 'launch'
+          ? args[3]
+          : args[1] === 'privacy'
+            ? args.slice(1).join(' ')
+            : args[1],
     );
   assert.deepEqual(stages, [
     'create',
@@ -46,6 +52,8 @@ test('a fresh device imports into Photos before warming the driver on the app wi
     'com.apple.mobileslideshow',
     'addmedia',
     'install',
+    // Its first launch then asks only for notifications, which Maestro answers.
+    'privacy device-1 grant camera com.ryan.aquino.settledown',
     'com.ryan.aquino.settledown',
     'hierarchy',
     'io',

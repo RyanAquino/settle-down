@@ -263,6 +263,8 @@ search using the accessibility label `close` when present, and navigate through
   notification on backgrounding. Tap its banner to check the stale-receipt
   message and empty schedule.
 - [Denied permission and missed reminders](../../.maestro/receipt-reminders-permission.yaml).
+  Deny notifications at the first-launch prompt (`all: deny` with the camera
+  allowed) and check **Enable reminders** in the empty inbox.
   Leave a photo and save its split while permission is denied. Age the saved
   split by two days, open Settings from **Enable reminders**, turn on the iOS
   **Allow Notifications** switch and resume the app. Check that neither missed
@@ -337,6 +339,13 @@ Flows can set `launchApp.permissions.camera` to `allow` or `deny`, with an optio
 `deny`) targets only the app in the flow header. Alternate app IDs, other permission
 keys, empty maps, and arbitrary values remain forbidden.
 
+The app asks for the camera and then notifications as soon as a new installation opens, and never again.
+On iOS a permission prompt left open outlives the app.
+Simulator setup and `reset_scenario` therefore grant the camera with `simctl privacy` before they launch the app, which leaves only the notification prompt open.
+A flow's `launchApp` sets the camera as the flow asks, and Maestro answers the notification prompt from `permissions.all`: `allow` allows notifications and `deny` denies them.
+A first `launchApp` whose permissions name only the camera leaves that prompt open.
+The home screen stays empty until both prompts are answered.
+
 Maestro grants permissions on a default `launchApp`. A denial scenario must pass
 an explicit camera denial and must not accidentally grant access with a later
 default launch. Test Open settings, use its live Camera switch when available,
@@ -396,9 +405,10 @@ Simulator provisioning records each command stage and duration in
 headless: it does not launch the Simulator GUI or run in-device language/locale
 `defaults` writes. The pinned hosted image supplies English system UI, and flow
 assertions still require the expected text. This avoids optional service calls
-that stalled after boot in hosted evidence. It installs and launches the app
-before warming Maestro's cold XCTest driver, so hierarchy reads target the app
-instead of SpringBoard. Before app installation it tries to warm Photos and imports the fixture into the fresh library. The import remains required if the warm-up fails. Driver state and
+that stalled after boot in hosted evidence. It installs the app, grants it the
+camera and launches it before warming Maestro's cold XCTest driver, so hierarchy
+reads target the app, or the notification prompt it opens on its first launch,
+instead of the SpringBoard home screen. Before app installation it tries to warm Photos and imports the fixture into the fresh library. The import remains required if the warm-up fails. Driver state and
 internal debug logs are isolated under `setup-<attempt>-state/` in the evidence.
 Fixture control initializes before device creation, with a 30-second startup
 limit, so its first request does not compete with cold simulator services.

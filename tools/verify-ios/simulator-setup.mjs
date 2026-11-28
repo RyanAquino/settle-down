@@ -2,7 +2,7 @@ import { appendFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { APP_ID } from './policy.mjs';
 import { fixtureControl } from './fixture-control.mjs';
-import { cleanEnv } from './process.mjs';
+import { cleanEnv, grantCameraBeforeLaunch } from './process.mjs';
 
 // Only infrastructure provisioning is retried. No app assertions or test flows
 // run here, and every failed attempt discards its own isolated device.
@@ -109,6 +109,9 @@ export async function provisionSimulator({
       await execute('install application', 'xcrun', ['simctl', 'install', udid, appPath], {
         timeout: 120000,
       });
+      await grantCameraBeforeLaunch(udid, APP_ID, (args) =>
+        execute('grant camera', 'xcrun', args, { timeout: 30000 }),
+      );
       await execute('launch application', 'xcrun', ['simctl', 'launch', udid, APP_ID], {
         timeout: 180000,
       });

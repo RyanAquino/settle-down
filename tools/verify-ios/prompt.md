@@ -120,7 +120,11 @@ If the full flow fails, preserve or explain that failure and use blocked while
 unresolved. Passing isolated exploratory steps is insufficient.
 Read source-derived expected behavior; never invent labels or results.
 The synthetic receipt is in the photo library. The debug skip button is disabled.
-Handle camera/library permission UI through the app and system prompts as needed.
+A new installation asks for the camera and then notifications as soon as it opens, and never again.
+reset_scenario grants the camera before it launches the app, so after a reset the notification prompt is open.
+launchApp then sets the camera as the flow asks, and Maestro answers the notification prompt from permissions.all.
+Start each flow with a launchApp that leaves permissions out or sets all, or that prompt stays open.
+The home screen stays empty until both prompts are answered. The library picker needs no permission.
 For changes to inconsistent-scan recovery, exercise scan-mismatch early. Import
 the seeded photo, verify the retake UI and its photo, then tap Retake photo and
 assert the camera returns. With scan-mismatch-once, successful retry reaches the

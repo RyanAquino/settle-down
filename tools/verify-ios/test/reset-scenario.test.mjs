@@ -54,7 +54,7 @@ test('a reset stops the previous app before it clears the fixture, so none of it
     runCommand: async (command, args) => {
       // A poll can land at any moment until simctl terminate has stopped the app.
       if (running) await poll();
-      steps.push(`${command} ${args.slice(0, 2).join(' ')}`);
+      steps.push(`${command} ${args.slice(0, args[1] === 'privacy' ? 6 : 2).join(' ')}`);
       if (args[1] === 'terminate') running = false;
       return { code: 0 };
     },
@@ -71,6 +71,10 @@ test('a reset stops the previous app before it clears the fixture, so none of it
     'xcrun simctl uninstall',
     '/__reset',
     'xcrun simctl install',
+    // The app's first launch asks for the camera, then notifications, and an open prompt
+    // outlives the app. Granted first, only the notification prompt opens, and the next
+    // flow's launchApp answers it.
+    'xcrun simctl privacy synthetic-device grant camera com.example.settledown',
     'xcrun simctl launch',
   ]);
 });
