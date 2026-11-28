@@ -111,7 +111,7 @@ name: Verify group delivery, active suppression and stale taps
 - tapOn: Ready, CI Receipt Shop
 - extendedWaitUntil:
     visible: Suppressed 2 receipts including this receipt
-    timeout: 20000
+    timeout: 30000
 - extendedWaitUntil:
     visible: Presented 1 receipt excluding this receipt
     timeout: 20000

@@ -133,7 +133,7 @@ name: Deny notifications at first launch, enable them in Settings and skip misse
 - tapOn: Ready, CI Receipt Shop
 - extendedWaitUntil:
     visible: Suppressed 1 receipt including this receipt
-    timeout: 20000
+    timeout: 30000
 - takeScreenshot: suppressed-active-split
 - tapOn: Save for later
 - tapOn: Back

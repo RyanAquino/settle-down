@@ -191,7 +191,7 @@ export default function ReceiptInboxScreen() {
               );
             }}
           >
-            <Text style={styles.action}>Test reminder in 8 seconds</Text>
+            <Text style={styles.action}>Test reminder in 20 seconds</Text>
           </PressableScale>
         )}
       {Platform.OS === 'ios' && Constants.expoConfig?.extra?.verifyReceiptReminders === true && (

@@ -151,8 +151,11 @@ export function presentReceiptReminder(content: Notifications.NotificationConten
 }
 
 // Exercise the normal device delivery and tap handler in PR simulator builds.
+// A tap leaves 20 seconds to open a receipt before the reminder arrives: Maestro
+// waits for the inbox to settle after each tap, which takes up to 8 seconds while
+// a status dot pulses.
 export async function scheduleVerificationReceiptReminder(
-  when: 'in-eight-seconds' | 'after-background' = 'in-eight-seconds',
+  when: 'in-twenty-seconds' | 'after-background' = 'in-twenty-seconds',
 ) {
   if (!native() || Constants.expoConfig?.extra?.verifyReceiptReminders !== true) return;
   const drafts = listDrafts();
@@ -174,7 +177,7 @@ export async function scheduleVerificationReceiptReminder(
     content,
     trigger: {
       type: Notifications.SchedulableTriggerInputTypes.DATE,
-      date: Date.now() + (when === 'after-background' ? 2000 : 8000),
+      date: Date.now() + (when === 'after-background' ? 2000 : 20_000),
       channelId,
     },
   });

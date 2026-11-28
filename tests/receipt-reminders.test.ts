@@ -138,6 +138,22 @@ test('the stale-tap fixture captures the saved receipt and waits for the Home sc
   expect(request.trigger).toMatchObject({ type: 'date', date: Date.now() + 2000 });
 });
 
+// A flow taps the test reminder in the inbox, then opens a receipt before it arrives.
+// Maestro waits for the inbox to settle after each tap, which takes up to 8 seconds
+// while a status dot pulses, so the reminder leaves 20.
+test('the test reminder arrives 20 seconds after the tap, so a flow can open a receipt first', async () => {
+  Constants.expoConfig = {
+    name: 'Settle Down',
+    slug: 'settle-down',
+    extra: { verifyReceiptReminders: true },
+  };
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  await scheduleVerificationReceiptReminder();
+  const [request] = [...pending.values()];
+  expect(parseReceiptReminder(request.content.data)?.draftIds).toEqual([draft.id]);
+  expect(request.trigger).toMatchObject({ type: 'date', date: Date.now() + 20_000 });
+});
+
 test('simulator inspection records when the actual elapsed request was submitted without moving its deadline', async () => {
   Constants.expoConfig = {
     name: 'Settle Down',
