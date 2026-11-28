@@ -1,6 +1,7 @@
 import { File } from 'expo-file-system';
 import { z } from 'zod';
 import { apiBaseUrl, apiHeaders } from '@/utils/api';
+import { phoneClock } from '@/utils/clock';
 import { receiptSchema } from '@/utils/receipt';
 
 // The backend's view of one background scan. `captured_at` is echoed as the
@@ -90,14 +91,18 @@ async function scanResponse(scanId: string, send: () => Promise<Response>): Prom
   return { kind: 'scan', scan: parsed.data };
 }
 
-// The capture time as this phone shows it ("12:13 AM", or "0:13" on a 24-hour
+// The capture time as this phone shows it ("12:13 AM", or "00:13" on a 24-hour
 // clock). The backend words the scan's push with it, since only the phone knows
 // which clock it uses; without one, the push says HH:MM.
 export function captureTimeLabel(capturedAt: string): string | undefined {
   const time = new Date(capturedAt);
   if (Number.isNaN(time.getTime())) return undefined;
   try {
-    const shown = time.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    const shown = time.toLocaleTimeString(undefined, {
+      hour: 'numeric',
+      minute: '2-digit',
+      ...phoneClock(),
+    });
     // The backend takes one line of at most 32 characters, and refuses the upload otherwise.
     const label = [...shown]
       .filter((character) => character >= ' ' && character !== '\u007f')

@@ -1,5 +1,6 @@
 import { uuid } from 'expo';
 import { randomUUID } from 'node:crypto';
+import { Platform, Settings } from 'react-native';
 import * as api from '@/utils/api';
 import { captureTimeLabel, deleteScan, getScan, putPushToken, putScan } from '@/utils/scan-api';
 import { File, setupInboxFiles } from './support/inbox-files';
@@ -7,6 +8,16 @@ import { File, setupInboxFiles } from './support/inbox-files';
 jest.mock('expo-file-system', () =>
   jest.requireActual<typeof import('./support/inbox-files')>('./support/inbox-files'),
 );
+// The iOS user defaults, as React Native's Settings reads them when the app starts.
+const mockDefaults: Record<string, unknown> = {};
+jest.mock('react-native/Libraries/Settings/NativeSettingsManager', () => ({
+  __esModule: true,
+  default: {
+    getConstants: () => ({ settings: mockDefaults }),
+    setValues: jest.fn(),
+    deleteValues: jest.fn(),
+  },
+}));
 
 const scanId = randomUUID();
 const capturedAt = '2026-11-28T14:05:09+09:00';
@@ -43,6 +54,7 @@ beforeEach(() => {
   process.env.EXPO_PUBLIC_AUTH_TOKEN = 'public-token';
 });
 afterEach(() => {
+  for (const key of Object.keys(mockDefaults)) delete mockDefaults[key];
   process.env.EXPO_PUBLIC_AUTH_TOKEN = originalToken;
   jest.useRealTimers();
   jest.restoreAllMocks();
@@ -244,6 +256,40 @@ test('the capture time label follows the phone’s own clock, as the push shows 
   // The phone's locale and clock, hours and minutes only.
   expect(format).toHaveBeenCalledWith(undefined, { hour: 'numeric', minute: '2-digit' });
   expect(format.mock.contexts[0]).toEqual(new Date(capturedAt));
+});
+
+test.each([
+  ['AppleICUForce24HourTime', false],
+  ['AppleICUForce12HourTime', true],
+])('an iPhone’s 24-Hour Time switch (%s) sets the label’s clock over its locale', (key, hour12) => {
+  // Hermes reads the clock from the locale alone, so en-US with the switch on would
+  // still say 1:44 AM while the phone shows 01:44.
+  mockDefaults[key] = true;
+  const format = jest.spyOn(Date.prototype, 'toLocaleTimeString');
+  captureTimeLabel(capturedAt);
+  expect(format).toHaveBeenCalledWith(undefined, { hour: 'numeric', minute: '2-digit', hour12 });
+});
+
+test('without an override, or off iOS, the label follows the locale’s own clock', () => {
+  const format = jest.spyOn(Date.prototype, 'toLocaleTimeString');
+  captureTimeLabel(capturedAt);
+  expect(format.mock.lastCall?.[1]).toStrictEqual({ hour: 'numeric', minute: '2-digit' });
+  // Settings is iOS only, and warns when read anywhere else.
+  mockDefaults.AppleICUForce24HourTime = true;
+  const warn = jest.spyOn(console, 'warn');
+  jest.replaceProperty(Platform, 'OS', 'android');
+  captureTimeLabel(capturedAt);
+  expect(format.mock.lastCall?.[1]).toStrictEqual({ hour: 'numeric', minute: '2-digit' });
+  expect(warn).not.toHaveBeenCalled();
+});
+
+test('a binary without the settings module still gets a label in the locale’s clock', () => {
+  jest.spyOn(Settings, 'get').mockImplementation(() => {
+    throw new Error('SettingsManager could not be found');
+  });
+  const format = jest.spyOn(Date.prototype, 'toLocaleTimeString').mockReturnValue('1:44 AM');
+  expect(captureTimeLabel(capturedAt)).toBe('1:44 AM');
+  expect(format.mock.lastCall?.[1]).toStrictEqual({ hour: 'numeric', minute: '2-digit' });
 });
 
 test('without a label it can show, an upload leaves it to the backend’s HH:MM', async () => {
