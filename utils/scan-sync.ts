@@ -261,9 +261,6 @@ async function drain() {
   while (pending) {
     const kind = pending;
     pending = null;
-    // A full pass does all the timer would, and the next one is timed from its end.
-    // An uploads pass leaves the timer alone, so inbox changes never put off a check.
-    if (kind === 'full') clearTimer();
     try {
       await runPass(kind);
     } catch (error) {
@@ -275,6 +272,10 @@ async function drain() {
 }
 
 function request(kind: PassKind) {
+  // A full pass does all the timer would, and the next one is timed from its end,
+  // so a timer left to fire before it starts would only slow the polling down.
+  // An uploads pass leaves the timer alone, so inbox changes never put off a check.
+  if (kind === 'full') clearTimer();
   pending = kind === 'full' || pending === 'full' ? 'full' : 'uploads';
   draining ??= drain();
   return draining;

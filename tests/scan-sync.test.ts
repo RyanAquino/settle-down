@@ -540,6 +540,30 @@ test('edits to one receipt and new photos never put off the next check of anothe
   );
 });
 
+test('a sync asked for while a photo goes up polls from 2 seconds again after its check', async () => {
+  const waiting = await createPhotoDraft(samplePhoto().uri);
+  await startWith();
+  finish(waiting.scan!.id, 'processing');
+  // Checked at 2 and 5 seconds, so the next check is due at 9.5 seconds.
+  await jest.advanceTimersByTimeAsync(5000);
+  expect(requests('GET')).toHaveLength(2);
+  const release = hold('PUT');
+  const added = await createPhotoDraft(samplePhoto().uri);
+  await jest.advanceTimersByTimeAsync(300);
+  expect(requests().at(-1)).toBe(`PUT ${added.scan!.id}`);
+  // A result push arrives while that photo is still going up, past the old check's time.
+  const synced = syncScans();
+  await jest.advanceTimersByTimeAsync(4500);
+  expect(requests('GET')).toHaveLength(2);
+  release({ status: 500 });
+  await synced;
+  expect(requests('GET')).toHaveLength(3);
+  await jest.advanceTimersByTimeAsync(1999);
+  expect(requests('GET')).toHaveLength(3);
+  await jest.advanceTimersByTimeAsync(1);
+  expect(requests('GET')).toEqual(Array<string>(4).fill(`GET ${waiting.scan!.id}`));
+});
+
 test('polling stops in the background and resumes in the foreground', async () => {
   const draft = await createPhotoDraft(samplePhoto().uri);
   await startWith();
