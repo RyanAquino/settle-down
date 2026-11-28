@@ -20,7 +20,7 @@ name: Wait on a background scan and find its result in the inbox
 - extendedWaitUntil:
     visible: Reading receipt
     timeout: 15000
-- assertVisible: You can lock your phone or scan another
+- assertVisible: You can lock your phone or scan another.
 - assertVisible:
     id: scan-another-receipt
 - takeScreenshot: reading-receipt

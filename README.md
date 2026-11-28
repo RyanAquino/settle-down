@@ -16,6 +16,7 @@ Camera / Library  →  Loading (upload, then wait)  →  Receipt details  →  S
    The upload makes up to 3 attempts with exponential backoff.
    Once the backend has accepted the photo, you can wait, lock your phone, or tap **Scan another**; the result opens by itself if you are still on the screen, and otherwise waits in the inbox.
    A photo the backend couldn't read offers a retake, and a scan that couldn't finish offers **Try again**.
+   Both also offer **Discard receipt**, and Back leaves the photo in the inbox.
 3. **Assign** (`app/receipt-details.tsx`):
    - choose a Settle Up group and who paid
    - assign an item to one member, mark it **Shared** across the group, or use **Split…** to divide it among selected members equally or by quantity

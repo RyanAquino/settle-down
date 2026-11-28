@@ -3,7 +3,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { uuid } from 'expo';
 import { randomUUID } from 'node:crypto';
 import NetInfo from '@react-native-community/netinfo';
-import { Alert } from 'react-native';
+import { Alert, StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
 import {
   createPhotoDraft,
   draftPhotoUri,
@@ -55,6 +55,9 @@ const mockNavigation = { dispatch: jest.fn(), getState: () => ({ key: 'stack' })
 jest.mock('@react-native-community/netinfo', () => ({
   __esModule: true,
   default: { fetch: jest.fn(), addEventListener: jest.fn() },
+}));
+jest.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
 const mockRetake = { uri: '' };
 jest.mock('../app/camera', () => {
@@ -142,7 +145,7 @@ afterEach(() => {
 test('a new photo is saved, uploaded under its scan, and opens its result once it arrives', async () => {
   await render(<LoadingScreen />);
   expect(await screen.findByText('Reading receipt')).toBeOnTheScreen();
-  expect(screen.getByText('You can lock your phone or scan another')).toBeOnTheScreen();
+  expect(screen.getByText('You can lock your phone or scan another.')).toBeOnTheScreen();
   const [draft] = listDrafts();
   expect(uploadScan).toHaveBeenCalledWith(draft.id, 3);
   expect(setActiveReceiptDraft).toHaveBeenCalledWith(draft.id);
@@ -179,7 +182,7 @@ test('the photo shows as uploading until the server accepts it', async () => {
   jest.mocked(uploadScan).mockImplementation(() => new Promise((resolve) => (accept = resolve)));
   await render(<LoadingScreen />);
   expect(await screen.findByText('Uploading receipt')).toBeOnTheScreen();
-  expect(screen.getByText('Sending your photo')).toBeOnTheScreen();
+  expect(screen.getByText('Sending your photo.')).toBeOnTheScreen();
   expect(screen.queryByRole('button', { name: 'Scan another' })).toBeNull();
   await act(() => {
     answer('queued');
@@ -203,7 +206,7 @@ test('an unreadable photo is retaken in the same draft, and closing the camera k
   await render(<LoadingScreen />);
   expect(await screen.findByText('Couldn’t read the receipt')).toBeOnTheScreen();
   const [draft] = listDrafts();
-  expect(screen.getByLabelText('Original receipt photo')).toHaveProp('source', {
+  expect(screen.getByLabelText('Receipt photo')).toHaveProp('source', {
     uri: draftPhotoUri(draft),
   });
 
@@ -242,6 +245,85 @@ test('a failed scan is tried again under a new scan ID', async () => {
   expect(current.scan?.id).not.toBe(draft.scan?.id);
   expect(pendingScanDeletes()).toEqual([draft.scan?.id]);
   expect(uploadScan).toHaveBeenCalledTimes(2);
+});
+
+test.each(['unreadable', 'failed'] as const)(
+  'a %s scan can be left with Back, keeping the photo in the inbox',
+  async (status) => {
+    uploadAnswers(status);
+    await render(<LoadingScreen />);
+    await screen.findByRole('button', { name: 'Discard receipt' });
+    const [draft] = listDrafts();
+    await userEvent.setup().press(screen.getByRole('button', { name: 'Back' }));
+    expect(router.back).toHaveBeenCalledTimes(1);
+    expect(readDraft(draft.id)).toEqual(draft);
+    expect(alert).not.toHaveBeenCalled();
+  },
+);
+
+test('Back from a scan result opened with no history goes to the inbox', async () => {
+  const canGoBack = jest.spyOn(router, 'canGoBack').mockReturnValue(false);
+  uploadAnswers('failed');
+  await render(<LoadingScreen />);
+  await userEvent.setup().press(await screen.findByRole('button', { name: 'Back' }));
+  expect(router.replace).toHaveBeenCalledWith('/inbox');
+  canGoBack.mockRestore();
+});
+
+test.each(['unreadable', 'failed'] as const)(
+  'a %s scan can be discarded after confirming, and the screen leaves without a notice',
+  async (status) => {
+    uploadAnswers(status);
+    const user = userEvent.setup();
+    await render(<LoadingScreen />);
+    const [draft] = listDrafts();
+    await user.press(await screen.findByRole('button', { name: 'Discard receipt' }));
+    expect(alert).toHaveBeenCalledWith(
+      'Discard this receipt?',
+      'This removes the draft and its inbox photo from this device.',
+      expect.any(Array),
+    );
+    expect(listDrafts()).toHaveLength(1);
+    // Cancelling keeps everything.
+    await act(() => {
+      alert.mock.lastCall?.[2]?.find((b) => b.style === 'cancel')?.onPress?.();
+    });
+    expect(listDrafts()).toHaveLength(1);
+    expect(router.back).not.toHaveBeenCalled();
+
+    await user.press(screen.getByRole('button', { name: 'Discard receipt' }));
+    await act(() => {
+      alert.mock.lastCall?.[2]?.find((b) => b.style === 'destructive')?.onPress?.();
+    });
+    expect(listDrafts()).toEqual([]);
+    expect(pendingScanDeletes()).toEqual([draft.scan?.id]);
+    expect(dismissScanNotifications).toHaveBeenLastCalledWith([draft.scan?.id]);
+    expect(router.back).toHaveBeenCalledTimes(1);
+    // Discarded here, so the inbox is not told it went somewhere else.
+    expect(router.replace).not.toHaveBeenCalled();
+  },
+);
+
+test('the waiting screen offers no Back or Discard while the photo is being read', async () => {
+  await render(<LoadingScreen />);
+  await screen.findByText('Reading receipt');
+  expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Discard receipt' })).toBeNull();
+});
+
+test('the photo keeps the same frame while reading and once the scan fails', async () => {
+  await render(<LoadingScreen />);
+  await screen.findByText('Reading receipt');
+  const reading = screen.getByTestId('receipt-photo');
+  const frame = (photo: typeof reading) =>
+    StyleSheet.flatten(photo.parent?.props.style as StyleProp<ViewStyle>);
+  expect(frame(reading)).toMatchObject({ width: 195, height: 260 });
+  await act(() => answer('failed'));
+  expect(await screen.findByText('Couldn’t finish scanning')).toBeOnTheScreen();
+  // The same photo element in the same frame, not a new one in another.
+  const failed = screen.getByTestId('receipt-photo');
+  expect(failed).toBe(reading);
+  expect(frame(failed)).toMatchObject({ width: 195, height: 260 });
 });
 
 test.each([false, true])(

@@ -10,7 +10,6 @@ import {
   draftPhotoUri,
   draftStatus,
   listDrafts,
-  removeDraft,
   saveDraft,
   subscribeToInbox,
   type DraftStatus,
@@ -22,7 +21,7 @@ import {
   subscribeReminderPermission,
 } from '@/utils/receipt-reminder-lifecycle';
 import { scheduleVerificationReceiptReminder } from '@/utils/receipt-reminders';
-import { dismissScanNotifications } from '@/utils/scan-notifications';
+import { confirmDiscardDraft } from '@/utils/discard-draft';
 import { prepareScan } from '@/utils/scan-request';
 import { theme, type } from '@/utils/theme';
 
@@ -105,29 +104,6 @@ export default function ReceiptInboxScreen() {
     opening.current = true;
     if (draft.receipt) router.push({ pathname: '/receipt-details', params: { draftId: draft.id } });
     else router.push(prepareScan({ draftId: draft.id }));
-  }
-
-  function discard(draft: ReceiptDraft) {
-    Alert.alert(
-      'Discard this receipt?',
-      'This removes the draft and its inbox photo from this device.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Discard',
-          style: 'destructive',
-          onPress: () => {
-            try {
-              removeDraft(draft.id);
-              if (draft.scan) void dismissScanNotifications([draft.scan.id]);
-              reload();
-            } catch {
-              Alert.alert('Couldn’t discard receipt', 'Please try again.');
-            }
-          },
-        },
-      ],
-    );
   }
 
   return (
@@ -243,7 +219,7 @@ export default function ReceiptInboxScreen() {
               <PressableScale
                 style={styles.discard}
                 accessibilityLabel={`Discard ${name}`}
-                onPress={() => discard(item)}
+                onPress={() => confirmDiscardDraft(item, reload)}
               >
                 <Text style={styles.discardText}>Discard</Text>
               </PressableScale>

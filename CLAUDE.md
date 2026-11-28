@@ -41,6 +41,8 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   After the backend accepts the photo (`202`) it shows "Reading receipt" with **Scan another**, its only action; push needs no opt-in.
   It follows the draft as the sync loop saves answers into it, and `replace`s to `/receipt-details?draftId=` when the result arrives while it is focused.
   An `unreadable` scan offers a retake in place (the same draft, a new scan ID); a `failed` one offers **Try again** (the same photo, a new scan ID).
+  Both also have a Back button, which leaves the photo in the inbox, and **Discard receipt**, which confirms with the inbox's alert (`utils/discard-draft.ts`).
+  The photo keeps one frame in every state, so only the text and actions below it change.
   A notification tap can put another screen on top of it, and `router` acts on the top screen, so it never navigates while covered.
   An upload that fails meanwhile is handled once it is back on top, unless the photo has gone up by then.
   A draft submitted or discarded on another screen takes this one out of the history (a `POP` dispatched from its own navigation), or, while it is on top, replaces it with the inbox and its "already submitted or discarded" notice.

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import * as Haptics from 'expo-haptics';
 import Constants from 'expo-constants';
 import NetInfo from '@react-native-community/netinfo';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { theme, type } from '@/utils/theme';
 import { Entrance, PressableScale, useBreathing } from '@/components/motion';
 import CameraScreen from './camera';
@@ -14,6 +15,7 @@ import {
   subscribeToInbox,
   type ReceiptDraft,
 } from '@/utils/receipt-inbox';
+import { confirmDiscardDraft } from '@/utils/discard-draft';
 import { setScanWaitingScreen } from '@/utils/receipt-reminder-lifecycle';
 import { dismissScanNotifications } from '@/utils/scan-notifications';
 import { retakeScan, retryScan, syncScans, uploadScan } from '@/utils/scan-sync';
@@ -30,6 +32,8 @@ type StepState = (typeof scanSteps)[number]['state'];
 type Phase = 'uploading' | 'reading' | 'unreadable' | 'failed';
 type Leaving = { title: string; note?: string };
 
+// A camera photo is 3:4, so it fills the frame; any other photo is letterboxed.
+const PHOTO_W = 195;
 const PHOTO_H = 260;
 
 export default function LoadingScreen() {
@@ -80,6 +84,7 @@ function ScanReceipt({ id }: { id: string }) {
   // The draft was submitted or discarded on another screen, so there is nothing left to wait on.
   const [missing, setMissing] = useState(false);
   const navigation = useNavigation();
+  const insets = useSafeAreaInsets();
   const importing = useRef<Promise<ReceiptDraft> | null>(null);
   // Set once this screen has moved on to the result or the inbox for good.
   const exited = useRef(false);
@@ -316,6 +321,21 @@ function ScanReceipt({ id }: { id: string }) {
     if (next) void send(next);
   }
 
+  // Leaves the photo where it is, in the inbox, for the screen this one came from.
+  const goBack = () => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/inbox');
+  };
+
+  function discard() {
+    if (!draft) return;
+    confirmDiscardDraft(draft, () => {
+      // Discarded here, so this screen leaves without the inbox's "already discarded" notice.
+      exited.current = true;
+      goBack();
+    });
+  }
+
   if (camera) {
     return (
       <CameraScreen
@@ -327,64 +347,45 @@ function ScanReceipt({ id }: { id: string }) {
 
   const phase = sending && !leaving ? 'uploading' : phaseOf(draft);
   const photoUri = retaken ?? (draft ? draftPhotoUri(draft) : (selection?.photoUri ?? ''));
+  const result = !leaving && (phase === 'unreadable' || phase === 'failed') ? phase : null;
 
-  if (!leaving && (phase === 'unreadable' || phase === 'failed')) {
-    const unreadable = phase === 'unreadable';
-    return (
-      <View style={styles.container}>
-        <View style={[styles.content, styles.resultContent]}>
-          <Entrance distance={18} style={styles.resultPhotoWrap}>
-            <Image
-              accessibilityLabel="Original receipt photo"
-              source={{ uri: photoUri }}
-              style={styles.resultPhoto}
-              resizeMode="contain"
-            />
-          </Entrance>
-          <Entrance delay={120}>
-            <Text style={styles.title}>
-              {unreadable ? 'Couldn’t read the receipt' : 'Couldn’t finish scanning'}
-            </Text>
-          </Entrance>
-          <Entrance delay={180}>
-            <Text style={styles.subtitle}>
-              {unreadable
-                ? 'Retake the photo with every item, the tax, and the total visible.'
-                : 'Your photo is still saved. Try scanning it again.'}
-            </Text>
-          </Entrance>
-          <Entrance delay={240} style={styles.resultActions}>
-            <PressableScale
-              style={styles.primaryButton}
-              haptic="medium"
-              testID={unreadable ? 'retake-receipt-photo' : 'retry-receipt-scan'}
-              onPress={unreadable ? () => setCamera(true) : tryAgain}
-            >
-              <Text style={styles.primaryButtonText}>
-                {unreadable ? 'Retake photo' : 'Try again'}
-              </Text>
-            </PressableScale>
-          </Entrance>
-        </View>
+  // The photo keeps its frame and place in every state; only what is below it changes.
+  return (
+    <View style={styles.container}>
+      {result && (
+        <Entrance distance={0} style={[styles.backOverlay, { top: insets.top + 14 }]}>
+          <PressableScale
+            accessibilityLabel="Back"
+            testID="scan-result-back"
+            style={styles.back}
+            haptic="light"
+            onPress={goBack}
+          >
+            <Text style={styles.backText}>←</Text>
+          </PressableScale>
+        </Entrance>
+      )}
+      <View style={styles.content}>
+        <ScanPhoto photoUri={photoUri} scanning={!leaving && !result} />
+        {result ? (
+          <ScanResult
+            key={result}
+            unreadable={result === 'unreadable'}
+            onRetake={() => setCamera(true)}
+            onTryAgain={tryAgain}
+            onDiscard={discard}
+          />
+        ) : (
+          <ScanProgress reading={phase === 'reading'} leaving={leaving} />
+        )}
       </View>
-    );
-  }
-
-  return <ScanProgress reading={phase === 'reading'} photoUri={photoUri} leaving={leaving} />;
+    </View>
+  );
 }
 
-function ScanProgress({
-  reading,
-  photoUri,
-  leaving,
-}: {
-  reading: boolean;
-  photoUri: string;
-  leaving: Leaving | null;
-}) {
-  const scanning = !leaving;
-
-  // scanning beam animation - sweeps top to bottom and back
+// A polaroid of the photo being scanned, with a beam sweeping it while it is read.
+// The whole photo shows, letterboxed, so the same frame works to judge a retake.
+function ScanPhoto({ photoUri, scanning }: { photoUri: string; scanning: boolean }) {
   const [beam] = useState(() => new Animated.Value(0));
   useEffect(() => {
     if (!scanning) return;
@@ -403,47 +404,53 @@ function ScanProgress({
   // beam translateY: 0 → photoHeight, within the card
   const beamY = beam.interpolate({ inputRange: [0, 1], outputRange: [0, PHOTO_H - 2] });
   const beamOpacity = scanning ? 1 : 0;
+
+  return (
+    <Entrance distance={18} style={styles.photoCard}>
+      {photoUri ? (
+        <Image
+          testID="receipt-photo"
+          accessibilityLabel="Receipt photo"
+          source={{ uri: photoUri }}
+          style={styles.photo}
+          resizeMode="contain"
+        />
+      ) : (
+        <View style={[styles.photo, styles.photoPlaceholder]} />
+      )}
+      {/* scan beam overlay */}
+      <Animated.View
+        pointerEvents="none"
+        style={[styles.beam, { opacity: beamOpacity, transform: [{ translateY: beamY }] }]}
+      />
+      {/* subtle top tint that follows the beam */}
+      <Animated.View
+        pointerEvents="none"
+        style={[styles.beamTint, { opacity: beamOpacity, transform: [{ translateY: beamY }] }]}
+      />
+    </Entrance>
+  );
+}
+
+function ScanProgress({ reading, leaving }: { reading: boolean; leaving: Leaving | null }) {
+  const scanning = !leaving;
   const title = leaving?.title ?? (reading ? 'Reading receipt' : 'Uploading receipt');
   const detail = leaving
     ? 'Saving your receipt for later.'
     : reading
-      ? 'You can lock your phone or scan another'
-      : 'Sending your photo';
+      ? 'You can lock your phone or scan another.'
+      : 'Sending your photo.';
 
   return (
-    <View style={styles.container}>
-      <View style={styles.content}>
-        {/* Photo card — polaroid style with scan beam */}
-        <Entrance distance={18} style={[styles.photoCard, { height: PHOTO_H }]}>
-          {photoUri ? (
-            <Image
-              testID="receipt-photo"
-              source={{ uri: photoUri }}
-              style={styles.photo}
-              resizeMode="cover"
-            />
-          ) : (
-            <View style={[styles.photo, styles.photoPlaceholder]} />
-          )}
-          {/* scan beam overlay */}
-          <Animated.View
-            pointerEvents="none"
-            style={[styles.beam, { opacity: beamOpacity, transform: [{ translateY: beamY }] }]}
-          />
-          {/* subtle top tint that follows the beam */}
-          <Animated.View
-            pointerEvents="none"
-            style={[styles.beamTint, { opacity: beamOpacity, transform: [{ translateY: beamY }] }]}
-          />
-        </Entrance>
+    <>
+      <Entrance delay={120}>
+        <Text style={styles.title}>{title}</Text>
+      </Entrance>
+      <Entrance delay={180}>
+        <Text style={styles.subtitle}>{detail}</Text>
+      </Entrance>
 
-        <Entrance delay={120}>
-          <Text style={styles.title}>{title}</Text>
-        </Entrance>
-        <Entrance delay={180}>
-          <Text style={styles.subtitle}>{detail}</Text>
-        </Entrance>
-
+      <View style={styles.footer}>
         {/* 3-step progress */}
         <Entrance delay={240} style={styles.steps}>
           {scanSteps.map((s) => (
@@ -469,7 +476,54 @@ function ScanProgress({
           ) : null}
         </View>
       </View>
-    </View>
+    </>
+  );
+}
+
+function ScanResult({
+  unreadable,
+  onRetake,
+  onTryAgain,
+  onDiscard,
+}: {
+  unreadable: boolean;
+  onRetake: () => void;
+  onTryAgain: () => void;
+  onDiscard: () => void;
+}) {
+  return (
+    <>
+      <Entrance delay={60}>
+        <Text style={styles.title}>
+          {unreadable ? 'Couldn’t read the receipt' : 'Couldn’t finish scanning'}
+        </Text>
+      </Entrance>
+      <Entrance delay={120}>
+        <Text style={styles.subtitle}>
+          {unreadable
+            ? 'Retake the photo with every item, the tax, and the total visible.'
+            : 'Your photo is still saved. Try scanning it again.'}
+        </Text>
+      </Entrance>
+      <Entrance delay={180} style={styles.footer}>
+        <PressableScale
+          style={styles.primaryButton}
+          haptic="medium"
+          testID={unreadable ? 'retake-receipt-photo' : 'retry-receipt-scan'}
+          onPress={unreadable ? onRetake : onTryAgain}
+        >
+          <Text style={styles.primaryButtonText}>{unreadable ? 'Retake photo' : 'Try again'}</Text>
+        </PressableScale>
+        <PressableScale
+          style={styles.secondaryButton}
+          haptic="light"
+          testID="discard-scanned-receipt"
+          onPress={onDiscard}
+        >
+          <Text style={styles.secondaryButtonText}>Discard receipt</Text>
+        </PressableScale>
+      </Entrance>
+    </>
   );
 }
 
@@ -512,18 +566,24 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 420,
   },
-  resultContent: { flex: 1, justifyContent: 'center' },
-  resultPhotoWrap: { width: '100%', height: '48%', marginBottom: 24 },
-  resultPhoto: {
-    width: '100%',
-    height: '100%',
-    borderRadius: theme.radiusSm,
+  backOverlay: { position: 'absolute', left: 18, zIndex: 1 },
+  // The same round back button as the inbox and the receipt details.
+  back: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     backgroundColor: theme.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  resultActions: { alignSelf: 'stretch' },
+  backText: { ...type.title, color: theme.ink },
   photoCard: {
-    width: 200,
-    backgroundColor: '#fff',
+    width: PHOTO_W,
+    height: PHOTO_H,
+    // The letterbox, and the hairline, keep a white receipt's edge visible.
+    backgroundColor: theme.bg,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.borderStrong,
     borderRadius: 4,
     overflow: 'hidden',
     shadowColor: '#000',
@@ -573,7 +633,11 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginBottom: 28,
     lineHeight: 20,
+    // Two lines in every state, so the photo above never moves when the text changes.
+    minHeight: 40,
   },
+  // The steps and Scan another, or the result's two actions: the same room for both.
+  footer: { alignSelf: 'stretch', minHeight: 118 },
 
   // 3-dot horizontal stepper
   steps: {
@@ -629,6 +693,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   primaryButtonText: { ...type.body, color: theme.surface },
+  secondaryButton: { minHeight: 44, marginTop: 8, alignItems: 'center', justifyContent: 'center' },
+  secondaryButtonText: { ...type.label, color: theme.inkMuted },
   offlineNote: {
     fontSize: 13,
     color: theme.warnText,
