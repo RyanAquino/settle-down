@@ -1,4 +1,5 @@
 import {
+  amountInput,
   currencySymbol,
   formatMoney,
   includedTax,
@@ -222,4 +223,13 @@ test('a scan says which currency it is printed in, when the backend could tell',
   expect(receiptSchema.parse({ ...base, currency: 'JPY' }).currency).toBe('JPY');
   expect(receiptSchema.parse({ ...base, currency: null }).currency).toBeNull();
   expect(receiptSchema.parse({ ...base, currency: undefined }).currency).toBeUndefined();
+});
+
+test.each([
+  [45.3, 2, '45.30'],
+  [22.77, 2, '22.77'],
+  [160, 0, '160'],
+  [79, 2, '79'],
+])('the amount %d with %d decimal places reads %j in its field', (amount, places, shown) => {
+  expect(amountInput(amount, places)).toBe(shown);
 });

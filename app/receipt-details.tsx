@@ -31,11 +31,13 @@ import ReceiptAdjustments from '@/components/receipt-adjustments';
 import ReceiptSharePreview from '@/components/receipt-share-preview';
 
 import {
+  amountInput,
   applyAllocation,
   currencySymbol,
   formatMoney,
   groupsSchema,
   includedTax,
+  moneyDigits,
   needsReview,
   usersSchema,
   parseReceiptAmount,
@@ -560,6 +562,8 @@ function ReceiptEditor({
     ? secondaryName(shopInfo.en_shop_name, shopInfo.jp_shop_name)
     : undefined;
   const priceSymbol = currencySymbol(currency);
+  // The receipt's own decimals, from backends that report them.
+  const places = receipt.decimal_places ?? moneyDigits(currency);
   const splitItem = editableItems.find((item) => item.item_order === splitItemOrder);
   const splitAssignment = splitItem ? userSelections[splitItem.item_order] : undefined;
   const assignedCount = Object.keys(userSelections).length;
@@ -802,7 +806,7 @@ function ReceiptEditor({
                         style={styles.priceInput}
                         testID={`item-cost-${item.item_order}`}
                         accessibilityLabel={`Cost of ${item.english_name || item.japanese_name}`}
-                        value={costInputs[item.item_order] ?? item.cost.toString()}
+                        value={costInputs[item.item_order] ?? amountInput(item.cost, places)}
                         onChangeText={(t) => updateItemCost(item.item_order, t)}
                         keyboardType="decimal-pad"
                         selectTextOnFocus

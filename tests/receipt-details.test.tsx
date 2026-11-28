@@ -240,3 +240,20 @@ test('a receipt with no known currency opens in the first group, with no warning
   expect(screen.getByTestId('receipt-group')).toHaveTextContent(/^PH 2026/);
   expect(screen.queryByTestId('receipt-currency-warning')).toBeNull();
 });
+
+test('an item cost with cents shows every decimal place in its field', async () => {
+  await openScanned({
+    ...lawson,
+    receipt_items: [
+      { english_name: 'Tee', japanese_name: 'Tee', item_order: 1, cost: 45.3, quantity: 4 },
+      { english_name: 'Cap', japanese_name: 'Cap', item_order: 2, cost: 34.1, quantity: 1 },
+    ],
+    total_amount: 79.4,
+    tax_percentage: 0,
+    tax_lines: [],
+    decimal_places: 2,
+    currency: 'USD',
+  });
+  expect(screen.getByTestId('item-cost-1')).toHaveProp('value', '45.30');
+  expect(screen.getByTestId('item-cost-2')).toHaveProp('value', '34.10');
+});

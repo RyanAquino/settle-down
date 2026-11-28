@@ -210,6 +210,11 @@ export const formatMoney = (n: number, currency: string | null) => {
 export const currencySymbol = (currency: string | null) =>
   currency ? formatMoney(0, currency).replace(/[\d\s.,]/g, '') : null;
 
+// An amount as its input field shows it: whole amounts bare, and others with every
+// decimal place of the currency, so 45.3 dollars reads 45.30 like the lines around it.
+export const amountInput = (amount: number, decimalPlaces: number) =>
+  Number.isInteger(amount) ? String(amount) : amount.toFixed(decimalPlaces);
+
 // The original name to show under a translated one, unless it only repeats it.
 export function secondaryName(primary: string, original: string): string | undefined {
   const folded = (name: string) => name.trim().toLocaleLowerCase();
