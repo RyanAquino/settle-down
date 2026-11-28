@@ -169,6 +169,20 @@ test('a new photo is saved, uploaded under its scan, and opens its result once i
   expect(router.replace).toHaveBeenCalledTimes(1);
 });
 
+test.each(['unreadable', 'failed'] as const)(
+  'a result push already delivered goes once the %s result shows on the open screen',
+  async (status) => {
+    await render(<LoadingScreen />);
+    await screen.findByText('Reading receipt');
+    const [draft] = listDrafts();
+    expect(dismissScanNotifications).toHaveBeenCalledTimes(1);
+    // The phone was locked, so the push went to Notification Center; unlocking saves the result.
+    await act(() => answer(status));
+    expect(dismissScanNotifications).toHaveBeenCalledTimes(2);
+    expect(dismissScanNotifications).toHaveBeenLastCalledWith([draft.scan?.id]);
+  },
+);
+
 test('the photo shows as uploading until the server accepts it', async () => {
   let accept!: (outcome: UploadOutcome) => void;
   jest.mocked(uploadScan).mockImplementation(() => new Promise((resolve) => (accept = resolve)));

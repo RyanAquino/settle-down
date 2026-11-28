@@ -14,6 +14,7 @@ import {
 } from '@/utils/receipt-inbox';
 import { receiptSchema } from '@/utils/receipt';
 import { pendingScanDeletes } from '@/utils/scan-deletes';
+import { dismissScanNotifications } from '@/utils/scan-notifications';
 import { retakeScan, retryScan, startScanSync, syncScans, uploadScan } from '@/utils/scan-sync';
 import { File, Paths, samplePhoto, setupInboxFiles } from './support/inbox-files';
 
@@ -33,6 +34,7 @@ jest.mock('@react-native-community/netinfo', () => ({
   __esModule: true,
   default: { addEventListener: jest.fn(), fetch: jest.fn() },
 }));
+jest.mock('@/utils/scan-notifications', () => ({ dismissScanNotifications: jest.fn() }));
 
 const receipt = {
   receipt_items: [
@@ -267,6 +269,7 @@ test('an expired scan is uploaded again under a new ID with the same capture tim
   expect(replaced).toMatchObject({ capturedAt: draft.scan!.capturedAt, status: 'queued' });
   expect(requests()).toEqual([`PUT ${scanId}`, `GET ${scanId}`, `PUT ${replaced?.id}`]);
   expect(pendingScanDeletes()).toEqual([]);
+  expect(dismissScanNotifications).toHaveBeenCalledWith([scanId]);
 });
 
 test('a 410 for the current scan starts a new one; for a replaced scan it changes nothing', async () => {
@@ -330,6 +333,8 @@ test('a retake during an upload ignores the old photo’s answer', async () => {
   expect(requests()).toEqual([`PUT ${oldScan}`, `DELETE ${oldScan}`, `PUT ${next?.scan?.id}`]);
   expect(current?.scan?.status).toBe('queued');
   expect(server.scans.get(next!.scan!.id)?.photo).toBe(draftPhotoUri(current!));
+  // A push for the old photo would now open the inbox's “already submitted or discarded”.
+  expect(dismissScanNotifications).toHaveBeenCalledWith([oldScan]);
 });
 
 test('Retry-After pauses every request until the server is ready again', async () => {
@@ -512,6 +517,7 @@ test('different bytes under a scan ID move the photo to a new scan and delete th
   const next = readDraft(draft.id)?.scan;
   expect(next?.id).not.toBe(oldScan);
   expect(requests()).toEqual([`PUT ${oldScan}`, `PUT ${next?.id}`, `DELETE ${oldScan}`]);
+  expect(dismissScanNotifications).toHaveBeenCalledWith([oldScan]);
 });
 
 test('a photo too large to upload asks for a retake', async () => {
@@ -530,6 +536,8 @@ test('Try again keeps the photo and its capture time under a new scan', async ()
   expect(next?.scan).toMatchObject({ capturedAt: failed.capturedAt, status: 'uploading' });
   expect(next?.scan.id).not.toBe(failed.id);
   expect(pendingScanDeletes()).toEqual([failed.id]);
+  expect(dismissScanNotifications).toHaveBeenCalledWith([failed.id]);
+  expect(dismissScanNotifications).toHaveBeenCalledTimes(1);
   // A scan that already has its result is not tried again.
   saveDraft({ ...next!, receipt: receiptSchema.parse(receipt) });
   expect(retryScan(draft.id, next!.scan.id)).toBeNull();

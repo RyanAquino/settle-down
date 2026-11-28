@@ -136,10 +136,13 @@ function ScanReceipt({ id }: { id: string }) {
     }
   }, [missing, leaving, focused, draftId, navigation]);
 
+  // This screen answers its scan's result push: when it opens, and when a result
+  // the push already announced (with the phone locked) shows here.
   const scanId = draft?.scan?.id;
+  const scanStatus = draft?.scan?.status;
   useEffect(() => {
-    if (scanId) void dismissScanNotifications([scanId]);
-  }, [scanId]);
+    if (focused && scanId) void dismissScanNotifications([scanId]);
+  }, [focused, scanId, scanStatus]);
 
   // The result is in and someone is still here, so open it as before.
   const hasReceipt = Boolean(draft?.receipt);

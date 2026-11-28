@@ -16,6 +16,7 @@ import {
 } from '@/utils/receipt-inbox';
 import { deleteScan, getScan, putScan, type ScanOut } from '@/utils/scan-api';
 import { pendingScanDeletes, queueScanDelete, settleScanDelete } from '@/utils/scan-deletes';
+import { dismissScanNotifications } from '@/utils/scan-notifications';
 
 // Keeps every draft's background scan moving: photos without an accepted scan
 // are uploaded, scans the server is still reading are checked, and finished
@@ -87,7 +88,14 @@ function replace(draftId: string, scanId: string, deleteOld: boolean): ScanDraft
   const next = { ...draft, scan: newDraftScan(draft.scan.capturedAt) };
   write(next);
   if (deleteOld) queueScanDelete(scanId);
+  leftBehind(scanId);
   return next;
+}
+
+// A delivered push for a scan its draft has left names no draft any more, and a
+// tap on it would say the receipt was submitted or discarded.
+function leftBehind(scanId: string) {
+  void dismissScanNotifications([scanId]);
 }
 
 function markUnreadable(draftId: string, scanId: string) {
@@ -328,6 +336,7 @@ export async function retakeScan(draftId: string, photoUri: string) {
   );
   if (draft && previous.scan && previous.scan.id !== draft.scan?.id) {
     queueScanDelete(previous.scan.id);
+    leftBehind(previous.scan.id);
   }
   return draft;
 }
