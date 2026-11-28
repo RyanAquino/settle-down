@@ -83,4 +83,6 @@ The installation ID (`utils/installation.ts`) is a UUID stored once in the docum
 - `runtimeVersion` uses the `appVersion` policy, so OTA updates only reach builds with the same `expo.version` in `app.json`.
 - Builds, updates and restores use `@org-ryan/settle-down`. Keep the owner, EAS project ID and update URL in `app.config.ts`. Configure EAS environment variables in the org project.
 - Run **Publish Expo Go previews** on `main` to publish or restore the org preview. Each GitHub prerelease records its org update group in `expo-groups.json`.
+- Restoring a preview from before background scans keeps working with the synchronous `/receipt-items/` route, but it hides drafts whose photo was retaken: a retake is saved as `photo-<scanId>.<ext>`, and older bundles accept only `photo.<ext>`.
+  Both snapshots name the retaken photo, so the draft stays on the device and comes back when a newer preview is published.
 - Expo Go QR links from `eas update` return a 403 for people who aren't members of the Expo project. To share, invite testers to the `org-ryan` org and use the org project's update, or share internal-distribution EAS builds. iOS builds need a paid Apple Developer account.

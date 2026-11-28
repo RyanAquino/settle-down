@@ -161,6 +161,38 @@ test('a retake replaces the photo and scan of the same draft and clears its old 
   expect(listDrafts()).toEqual([next]);
 });
 
+// Bundles from before background scans name the photo only `photo.<ext>`. A rollback
+// republishes one, and it must never list a draft whose photo is gone.
+const legacyPhotoName = /^photo\.[a-z0-9]{1,10}$/;
+
+test('a retaken draft stays hidden from an older bundle after a rollback, never shown without its photo', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const dir = new Directory(Paths.document, 'receipt-inbox', draft.id);
+  const snapshots = () =>
+    ['draft.json', 'previous.json']
+      .map((name) => new File(dir, name))
+      .filter((file) => file.exists)
+      .map((file) => JSON.parse(file.textSync()) as ReceiptDraft);
+  saveDraft({ ...draft, scan: { ...draft.scan!, status: 'unreadable' } });
+  // An older bundle still reads every snapshot of a draft that was never retaken.
+  expect(snapshots().map(({ photoName }) => legacyPhotoName.test(photoName))).toEqual([true, true]);
+
+  const next = await replaceDraftPhoto(
+    draft.id,
+    samplePhoto().uri,
+    newDraftScan(localTimestamp(0)),
+  );
+  const retaken = snapshots();
+  expect(retaken).toHaveLength(2);
+  for (const snapshot of retaken) {
+    expect(snapshot.photoName).toBe(next?.photoName);
+    expect(new File(dir, snapshot.photoName).exists).toBe(true);
+    // The older bundle rejects the new name, so it skips the draft until the app rolls forward.
+    expect(legacyPhotoName.test(snapshot.photoName)).toBe(false);
+  }
+  expect(readDraft(draft.id)).toEqual(next);
+});
+
 test('a retake never brings back a draft removed while its photo was copying', async () => {
   const draft = await createPhotoDraft(samplePhoto().uri);
   const scan = newDraftScan('2026-11-28T14:05:09+09:00');

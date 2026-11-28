@@ -44,6 +44,8 @@ const storedDraft = z.object({
   createdAt: z.number(),
   morningDate: z.iso.date().optional(),
   // A retake is saved under a new name, so screens never show the cached old photo.
+  // Bundles from before background scans accept only `photo.<ext>`, so after a
+  // rollback to one they skip retaken drafts, without deleting them, until the app rolls forward.
   photoName: z.string().regex(/^photo(?:-[0-9a-f-]{36})?\.[a-z0-9]{1,10}$/),
   receipt: receiptSchema.nullable(),
   edits: editorSchema.nullable(),
@@ -209,6 +211,10 @@ export async function replaceDraftPhoto(
     return null;
   }
   const next: ReceiptDraft = { ...draft, photoName, scan, receipt: null, edits: null };
+  writeSnapshot(dir, next);
+  // The snapshot before this one names the photo deleted below. Replace it too, so
+  // neither this bundle nor an older one after a rollback (which rejects the new
+  // name and skips the draft) can open the draft without its photo.
   writeSnapshot(dir, next);
   inboxChanged();
   const previous = new File(dir, draft.photoName);

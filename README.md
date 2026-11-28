@@ -180,6 +180,9 @@ For a new preview, the workflow publishes iOS and Android to the org's `preview`
 2. Leave **release_tag** empty to publish the current `main`. To restore an older preview, paste its full tag from [GitHub Releases](https://github.com/RyanAquino/settle-down/releases). A restore checks CI on the current tip of `main`, then republishes the saved `org-ryan` group to `preview`. This also works for older manifests that list both projects.
 3. Click **Run workflow**. A restored update serves clients on the release's original runtime.
 
+A preview from before background scans hides receipts whose photo was retaken in a newer one, because it cannot read their photo's file name.
+They stay on the device and reappear once a newer preview is published.
+
 The GitHub repository owner can publish and retry releases. If recording the GitHub prerelease fails after Expo accepts the update, choose **Re-run failed jobs**. The release job reuses the saved group.
 
 Set the repository Actions secret `EXPO_TOKEN` to an Expo access token with publish access to the org project. [Create an Expo access token](https://expo.dev/settings/access-tokens).
