@@ -10,11 +10,11 @@ import { uuid } from 'expo';
 import { randomUUID } from 'node:crypto';
 import NetInfo from '@react-native-community/netinfo';
 import { Alert, Text } from 'react-native';
-import { createPhotoDraft, listDrafts, removeDraft } from '@/utils/receipt-inbox';
+import { createPhotoDraft, listDrafts, removeDraft, saveDraft } from '@/utils/receipt-inbox';
 import { getReminderPermissionSnapshot } from '@/utils/receipt-reminder-lifecycle';
 import { pushAvailable } from '@/utils/scan-notifications';
 import { prepareScan } from '@/utils/scan-request';
-import { uploadScan } from '@/utils/scan-sync';
+import { uploadScan, type UploadOutcome } from '@/utils/scan-sync';
 import LoadingScreen from '../app/loading';
 import { samplePhoto, setupInboxFiles } from './support/inbox-files';
 
@@ -145,4 +145,61 @@ test('a saved receipt discarded during its upload leaves the waiting screen', as
   await act(() => finish());
   expect(history()).toEqual(['index', 'inbox', 'receipt-details']);
   expect(screen.getByText('Details other')).toBeOnTheScreen();
+});
+
+// Uploads take up to three attempts, so a notification tap can open another receipt meanwhile.
+function holdUpload() {
+  let finish!: (outcome: UploadOutcome) => void;
+  jest
+    .mocked(uploadScan)
+    .mockImplementation(() => new Promise<UploadOutcome>((resolve) => (finish = resolve)));
+  return (outcome: UploadOutcome) => act(() => finish(outcome));
+}
+const openOtherReceipt = () =>
+  act(() => router.navigate({ pathname: '/receipt-details', params: { draftId: 'other' } }));
+
+test.each(['error', 'busy'] as const)(
+  'a new photo whose upload ends %s under another receipt leaves for the inbox once its screen is back',
+  async (outcome) => {
+    const finish = holdUpload();
+    await waitOnNewPhoto();
+    await openOtherReceipt();
+    await finish(outcome);
+    expect(history()).toEqual(['index', 'loading', 'receipt-details']);
+    expect(screen.getByText('Details other')).toBeOnTheScreen();
+    expect(alert).not.toHaveBeenCalled();
+
+    await act(() => router.back());
+    await waitFor(() => expect(history()).toEqual(['index', 'inbox']));
+    expect(alert).toHaveBeenCalledWith('Couldn’t upload receipt', expect.any(String));
+  },
+);
+
+test('a saved photo whose upload fails under another receipt goes back to the inbox once its screen is back', async () => {
+  const finish = holdUpload();
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  await start();
+  await act(() => router.push('/inbox'));
+  await act(() => router.push(prepareScan({ draftId: draft.id })));
+  await waitFor(() => expect(uploadScan).toHaveBeenCalled());
+  await openOtherReceipt();
+  await finish('error');
+  expect(history()).toEqual(['index', 'inbox', 'loading', 'receipt-details']);
+
+  await act(() => router.back());
+  await waitFor(() => expect(history()).toEqual(['index', 'inbox']));
+  expect(alert).toHaveBeenCalledWith('Couldn’t upload receipt', expect.any(String));
+});
+
+test('a photo that went up while another screen covered its failed upload stays to be read', async () => {
+  const finish = holdUpload();
+  const draft = await waitOnNewPhoto();
+  await openOtherReceipt();
+  await finish('error');
+  // The sync loop tries again by itself and the server accepts the photo.
+  await act(() => saveDraft({ ...draft, scan: { ...draft.scan!, status: 'queued' } }));
+  await act(() => router.back());
+  expect(screen.getByText('Reading receipt')).toBeOnTheScreen();
+  expect(history()).toEqual(['index', 'loading']);
+  expect(alert).not.toHaveBeenCalled();
 });

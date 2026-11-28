@@ -87,14 +87,22 @@ function ScanReceipt({ id }: { id: string }) {
   // Set once this screen has moved on to the result or the inbox for good.
   const exited = useRef(false);
   const mounted = useRef(true);
+  const onTop = useRef(false);
+  // An upload that ended while another screen covered this one, handled once it is back.
+  const whenBack = useRef<(() => void) | null>(null);
 
   useActiveReceiptDraft(draftId || undefined);
   useFocusEffect(
     useCallback(() => {
       setFocused(true);
+      onTop.current = true;
       const stopWaiting = draftId ? setScanWaitingScreen(draftId) : undefined;
+      const handle = whenBack.current;
+      whenBack.current = null;
+      handle?.();
       return () => {
         setFocused(false);
+        onTop.current = false;
         stopWaiting?.();
       };
     }, [draftId]),
@@ -156,7 +164,7 @@ function ScanReceipt({ id }: { id: string }) {
     });
   }, [focused, hasReceipt, draftId, reminder]);
 
-  const leave = useCallback(
+  const exitToInbox = useCallback(
     async (offline: boolean) => {
       const title = offline ? 'You’re offline' : 'Couldn’t upload receipt';
       setLeaving(offline ? { title, note: 'Saving offline' } : { title });
@@ -171,6 +179,24 @@ function ScanReceipt({ id }: { id: string }) {
     [saved, reminder],
   );
 
+  // Leaves the photo in the inbox to upload by itself. Navigating now while another
+  // screen covers this one would replace or close that screen instead, so this waits
+  // until it is back on top, and stays if the photo has gone up by then.
+  const leave = useCallback(
+    async (target: string, offline: boolean) => {
+      if (onTop.current) {
+        await exitToInbox(offline);
+        return;
+      }
+      setSending(false);
+      whenBack.current = () => {
+        const current = readDraft(target);
+        if (current && phaseOf(current) === 'uploading') void exitToInbox(offline);
+      };
+    },
+    [exitToInbox],
+  );
+
   // Uploads the draft's photo, or leaves it in the inbox to upload once back online.
   const send = useCallback(
     async (target: ReceiptDraft, offline = false) => {
@@ -178,7 +204,7 @@ function ScanReceipt({ id }: { id: string }) {
       const network = offline ? { isConnected: false } : await NetInfo.fetch().catch(() => null);
       if (!mounted.current) return;
       if (network?.isConnected === false) {
-        await leave(true);
+        await leave(target.id, true);
         return;
       }
       const outcome = await uploadScan(target.id, 3);
@@ -188,7 +214,7 @@ function ScanReceipt({ id }: { id: string }) {
       if (next) setDraft(next);
       else setMissing(true);
       setSending(false);
-      if (outcome === 'busy' || outcome === 'error') await leave(false);
+      if (outcome === 'busy' || outcome === 'error') await leave(target.id, false);
     },
     [leave],
   );
