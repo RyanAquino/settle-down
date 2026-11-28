@@ -155,3 +155,70 @@ test('a build without a backend URL keeps receipt details local', async () => {
   expect(screen.getByTestId('sync-transaction')).toBeDisabled();
   expect(fetch).not.toHaveBeenCalled();
 });
+
+const lawson = {
+  receipt_items: [
+    { english_name: 'Juice', japanese_name: 'JUICE', item_order: 1, cost: 300, quantity: 1 },
+    {
+      english_name: 'Egg sandwich',
+      japanese_name: 'たまごサンド',
+      item_order: 2,
+      cost: 320,
+      quantity: 1,
+    },
+  ],
+  en_shop_name: 'Lawson',
+  jp_shop_name: 'ローソン',
+  tax_percentage: 8,
+  total_amount: 620,
+  receipt_date: '2026-11-28T12:34:00+09:00',
+  decimal_places: 0,
+  tax_lines: [{ rate: 8, taxable_amount: 620, tax_amount: 45 }],
+  reconciliation: { status: 'reconciled', difference: 0 },
+  adjustments: [],
+};
+const jp = { id: 'jp', name: 'Nov JP 2026', currency: 'JPY' };
+const ph = { id: 'ph', name: 'PH 2026', currency: 'PHP' };
+async function openScanned(scanned: Record<string, unknown>, groups = [jp, ph]) {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  saveDraft({ ...draft, receipt: receiptSchema.parse(scanned) });
+  jest.mocked(useLocalSearchParams).mockReturnValue({ draftId: draft.id });
+  jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation((input) =>
+      Promise.resolve(
+        (typeof input === 'string' ? input : 'url' in input ? input.url : input.href).includes(
+          '/groups/',
+        )
+          ? response(groups)
+          : response([{ id: 'a', name: 'A' }]),
+      ),
+    );
+  await render(<ReceiptDetailsScreen />);
+  await screen.findByTestId('paid-by-a');
+}
+
+test('a tax-included receipt shows the tax its prices hold, not the 0 added on top', async () => {
+  await openScanned({ ...lawson, currency: 'JPY' });
+  expect(screen.getByText('Tax included')).toBeOnTheScreen();
+  expect(screen.getByTestId('receipt-tax-amount')).toHaveTextContent('incl. ¥45');
+  // At an edited rate the printed amount no longer applies: 620 × 10 / 110 = 56.
+  await fireEvent.changeText(screen.getByTestId('receipt-tax'), '10');
+  expect(screen.getByTestId('receipt-tax-amount')).toHaveTextContent('incl. ¥56');
+});
+
+test('tax added on top still shows the amount added', async () => {
+  // 620 + 8% is 669.6, rounded to 670 yen on the receipt.
+  await openScanned({ ...lawson, total_amount: 670, tax_lines: [], currency: 'JPY' });
+  expect(screen.getByText('Tax')).toBeOnTheScreen();
+  expect(screen.getByTestId('receipt-tax-amount')).toHaveTextContent('¥50');
+});
+
+test('an original name shows under the English one only when it differs', async () => {
+  await openScanned({ ...lawson, currency: 'JPY' });
+  expect(screen.getByText('ローソン')).toBeOnTheScreen();
+  expect(screen.getByText('たまごサンド')).toBeOnTheScreen();
+  // "JUICE" only repeats "Juice", so it is not shown again.
+  expect(within(screen.getByTestId('receipt-item-1')).getByText('Juice')).toBeOnTheScreen();
+  expect(screen.queryByText('JUICE')).toBeNull();
+});

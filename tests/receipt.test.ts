@@ -1,9 +1,11 @@
 import {
   currencySymbol,
   formatMoney,
+  includedTax,
   parseReceiptAmount,
   receiptSchema,
   receiptTotals,
+  secondaryName,
   splitReceipt,
   type ReceiptItem,
 } from '../utils/receipt';
@@ -163,4 +165,54 @@ test.each([
   ['1,50.00', NaN],
 ])('reads the entire decimal amount %j', (text, amount) => {
   expect(parseReceiptAmount(text)).toBe(amount);
+});
+
+test.each([
+  ['Tea', 'お茶', 'お茶'],
+  ['CI RECEIPT', 'CI RECEIPT', undefined],
+  ["Men's Classic Tee", " men's classic tee ", undefined],
+  ['Juice', '', undefined],
+  ['', 'お茶', undefined],
+])('the original name under %j is %j only when it adds something', (primary, original, shown) => {
+  expect(secondaryName(primary, original)).toBe(shown);
+});
+
+const lawson = receiptSchema.parse({
+  receipt_items: [],
+  en_shop_name: 'Lawson',
+  jp_shop_name: 'ローソン',
+  tax_percentage: 8,
+  total_amount: 620,
+  receipt_date: '2026-11-28T12:34:00+09:00',
+  decimal_places: 0,
+  tax_lines: [{ rate: 8, taxable_amount: 620, tax_amount: 45 }],
+});
+
+test('the tax inside a tax-included total is what the receipt printed, at the scanned rate', () => {
+  expect(includedTax(lawson, 8, 'JPY')).toBe(45);
+  // Several printed rates add up.
+  const mixed = {
+    ...lawson,
+    tax_lines: [
+      { rate: 8, taxable_amount: 324, tax_amount: 24 },
+      { rate: 10, taxable_amount: 296, tax_amount: 26 },
+      { rate: null, taxable_amount: null, tax_amount: null },
+    ],
+  };
+  expect(includedTax(mixed, 8, 'JPY')).toBe(50);
+});
+
+test('without printed tax, or at an edited rate, the included tax is what the rate implies', () => {
+  // 620 × 8 / 108 = 45.9, in whole yen.
+  expect(includedTax({ ...lawson, tax_lines: [] }, 8, 'JPY')).toBe(46);
+  expect(includedTax(lawson, 10, 'JPY')).toBe(56);
+  // Without the receipt's own decimals, the group currency's are used.
+  const cents = { ...lawson, total_amount: 10.8, tax_lines: undefined, decimal_places: undefined };
+  expect(includedTax(cents, 8, 'USD')).toBe(0.8);
+  expect(includedTax(cents, 8, null)).toBe(0.8);
+});
+
+test.each([0, -1, NaN])('no rate (%d) means no included tax', (rate) => {
+  expect(includedTax(lawson, rate, 'JPY')).toBeNull();
+  expect(includedTax({ ...lawson, total_amount: 0 }, 8, 'JPY')).toBeNull();
 });

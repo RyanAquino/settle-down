@@ -207,6 +207,30 @@ export const formatMoney = (n: number, currency: string | null) => {
 export const currencySymbol = (currency: string | null) =>
   currency ? formatMoney(0, currency).replace(/[\d\s.,]/g, '') : null;
 
+// The original name to show under a translated one, unless it only repeats it.
+export function secondaryName(primary: string, original: string): string | undefined {
+  const folded = (name: string) => name.trim().toLocaleLowerCase();
+  return primary.trim() && original.trim() && folded(primary) !== folded(original)
+    ? original
+    : undefined;
+}
+
+// The tax already inside a total that includes it: the printed tax lines while the
+// rate is the scanned one, otherwise the share that rate implies, in whole minor
+// units. Null when there is no rate or no total to take it from.
+export function includedTax(receipt: ReceiptData, taxPercentage: number, currency: string | null) {
+  const total = receipt.total_amount;
+  if (!(taxPercentage > 0) || !(total > 0)) return null;
+  const printed = (receipt.tax_lines ?? []).flatMap(({ tax_amount }) =>
+    tax_amount === null ? [] : [tax_amount],
+  );
+  if (printed.length > 0 && taxPercentage === receipt.tax_percentage) {
+    return printed.reduce((sum, amount) => sum + amount, 0);
+  }
+  const scale = 10 ** (receipt.decimal_places ?? moneyDigits(currency));
+  return Math.round((total * scale * taxPercentage) / (100 + taxPercentage)) / scale;
+}
+
 // The printed price of a line: `list_price` from backends that report it,
 // otherwise the cost, which older backends set to the printed price less its
 // own discount.

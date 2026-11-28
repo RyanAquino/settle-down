@@ -35,11 +35,13 @@ import {
   currencySymbol,
   formatMoney,
   groupsSchema,
+  includedTax,
   needsReview,
   usersSchema,
   parseReceiptAmount,
   printedPrice,
   receiptTotals,
+  secondaryName,
   splitReceipt,
   type ItemAssignment,
   type ReceiptAdjustment,
@@ -545,6 +547,12 @@ function ReceiptEditor({
   const taxIncluded = balance?.taxAmount === 0 && editableTaxPercentage > 0;
   const receiptPhoto = photoUri || shopInfo.receipt_image_url;
   const currency = edits.group?.currency ?? null;
+  // What the prices already hold, shown instead of the 0 that is added on top.
+  const taxInside = taxIncluded ? includedTax(current, editableTaxPercentage, currency) : null;
+  const shopName = shopInfo.en_shop_name || shopInfo.jp_shop_name;
+  const shopOriginal = shopInfo.en_shop_name
+    ? secondaryName(shopInfo.en_shop_name, shopInfo.jp_shop_name)
+    : undefined;
   const priceSymbol = currencySymbol(currency);
   const splitItem = editableItems.find((item) => item.item_order === splitItemOrder);
   const splitAssignment = splitItem ? userSelections[splitItem.item_order] : undefined;
@@ -602,11 +610,9 @@ function ReceiptEditor({
           </View>
 
           <Text style={styles.shopName} numberOfLines={2}>
-            {shopInfo.en_shop_name || shopInfo.jp_shop_name || 'Untitled shop'}
+            {shopName || 'Untitled shop'}
           </Text>
-          {shopInfo.en_shop_name && shopInfo.jp_shop_name ? (
-            <Text style={styles.shopNameJP}>{shopInfo.jp_shop_name}</Text>
-          ) : null}
+          {shopOriginal ? <Text style={styles.shopNameJP}>{shopOriginal}</Text> : null}
 
           <PressableScale
             testID="receipt-date"
@@ -732,6 +738,9 @@ function ReceiptEditor({
           {editableItems.map((item, index) => {
             const assigned = userSelections[item.item_order];
             const split = typeof assigned === 'object' ? assigned : undefined;
+            const original = item.english_name
+              ? secondaryName(item.english_name, item.japanese_name)
+              : undefined;
             const splitSummary = split?.portions
               .map(({ memberId, units }) => {
                 const name = groupUsers.find((user) => user.id === memberId)?.name;
@@ -751,9 +760,9 @@ function ReceiptEditor({
                   <Text style={styles.itemName} numberOfLines={1}>
                     {item.english_name || item.japanese_name}
                   </Text>
-                  {item.english_name && item.japanese_name ? (
+                  {original ? (
                     <Text style={styles.itemNameJP} numberOfLines={1}>
-                      {item.japanese_name}
+                      {original}
                     </Text>
                   ) : null}
                 </View>
@@ -940,8 +949,17 @@ function ReceiptEditor({
                 />
                 <Text style={styles.taxInputSuffix}>%</Text>
               </View>
-              <Text style={styles.taxAmount}>
-                {reviewing ? '—' : formatMoney(balance?.taxAmount ?? taxAmount, currency)}
+              <Text
+                testID="receipt-tax-amount"
+                style={[styles.taxAmount, taxIncluded && styles.taxAmountIncluded]}
+              >
+                {reviewing
+                  ? '—'
+                  : taxIncluded
+                    ? taxInside === null
+                      ? ''
+                      : `incl. ${formatMoney(taxInside, currency)}`
+                    : formatMoney(balance?.taxAmount ?? taxAmount, currency)}
               </Text>
             </View>
           </View>
@@ -1551,6 +1569,8 @@ const styles = StyleSheet.create({
     textAlign: 'right',
   },
   balanceWarning: { ...type.label, color: theme.warnText, marginTop: 8 },
+  // The tax inside the prices is part of the total, not added to it.
+  taxAmountIncluded: { color: theme.inkMuted, fontWeight: '500' },
   summaryActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
   summaryAction: {
     minHeight: 44,
