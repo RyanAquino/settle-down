@@ -15,7 +15,16 @@ import {
 import { receiptSchema } from '@/utils/receipt';
 import { pendingScanDeletes } from '@/utils/scan-deletes';
 import { dismissScanNotifications } from '@/utils/scan-notifications';
-import { retakeScan, retryScan, startScanSync, syncScans, uploadScan } from '@/utils/scan-sync';
+import {
+  retakeScan,
+  retryScan,
+  startScanSync,
+  subscribeToUploadWaits,
+  syncScans,
+  uploadScan,
+  uploadWaiting,
+  uploadWaitsVersion,
+} from '@/utils/scan-sync';
 import { File, Paths, samplePhoto, setupInboxFiles } from './support/inbox-files';
 
 const mockExtra: { verifyOfflineImport?: boolean } = {};
@@ -466,6 +475,50 @@ test.each([
     expect(pendingScanDeletes()).toEqual([]);
   },
 );
+
+test('a photo waits to be uploaded after a failure, a Retry-After or while offline, and says so', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const scanId = draft.scan!.id;
+  const listener = jest.fn();
+  const unsubscribe = subscribeToUploadWaits(listener);
+  script('PUT', { status: 500 });
+  await startWith();
+  expect(uploadWaiting(scanId)).toBe(true);
+  expect(listener).toHaveBeenCalled();
+
+  // The retry goes up, so the photo no longer waits.
+  let version = uploadWaitsVersion();
+  await jest.advanceTimersByTimeAsync(2000);
+  expect(readDraft(draft.id)?.scan?.status).toBe('queued');
+  expect(uploadWaiting(scanId)).toBe(false);
+  expect(uploadWaitsVersion()).toBeGreaterThan(version);
+
+  // A Retry-After holds every photo back until it passes.
+  const second = await createPhotoDraft(samplePhoto().uri);
+  script('PUT', { status: 503, headers: { 'Retry-After': '30' } });
+  version = uploadWaitsVersion();
+  expect(await uploadScan(second.id)).toBe('busy');
+  expect(uploadWaiting(second.scan!.id)).toBe(true);
+  expect(uploadWaitsVersion()).toBeGreaterThan(version);
+  await jest.advanceTimersByTimeAsync(30_000);
+  expect(readDraft(second.id)?.scan?.status).toBe('queued');
+  expect(uploadWaiting(second.scan!.id)).toBe(false);
+
+  // Offline, every photo waits for a connection.
+  version = uploadWaitsVersion();
+  goOnline(false);
+  expect(uploadWaiting(undefined)).toBe(true);
+  expect(uploadWaitsVersion()).toBe(version + 1);
+  goOnline(false);
+  expect(uploadWaitsVersion()).toBe(version + 1);
+  goOnline(true);
+  expect(uploadWaiting(undefined)).toBe(false);
+
+  unsubscribe();
+  listener.mockClear();
+  goOnline(false);
+  expect(listener).not.toHaveBeenCalled();
+});
 
 test('an explicit upload retries network failures and shares an upload already running', async () => {
   const draft = await createPhotoDraft(samplePhoto().uri);

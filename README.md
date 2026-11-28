@@ -28,7 +28,7 @@ Camera / Library  →  Loading (upload, then wait)  →  Receipt details  →  S
 ### Receipt inbox and offline behavior
 
 Open **Inbox** from the camera to pick up an unfinished receipt.
-Each receipt shows where its scan stands: Uploading, Reading, Ready, Needs review, Couldn’t read, or Try again.
+Each receipt shows where its scan stands: Uploading (or Waiting to upload, after a failed upload or while offline), Reading, Ready, Needs review, Couldn’t read, or Couldn’t finish.
 Camera captures and library selections are copied to app storage before they are uploaded.
 If you are offline or the upload fails, the photo waits in the inbox and uploads by itself whenever the app is open and online.
 The app checks on receipts being read when it starts and when it comes back to the foreground, and saves each result into its receipt before the backend forgets it.
@@ -54,7 +54,7 @@ Native builds and Android pick results up when the app opens instead, because th
 ### Receipt reminders in Expo Go
 
 Settle Down schedules local notifications in the SDK 58 Expo Go app.
-Allow notifications for Expo Go when the app asks as it first opens, or later in Settings from the inbox’s **Enable reminders**.
+Allow notifications for Expo Go when the app asks as it first opens, or later in Settings from the inbox’s **Turn on notifications**.
 The three-hour reminder keeps its original deadline.
 Receipts due the next morning share a 9 AM reminder.
 If you change time zones while Expo Go is closed, the pending morning alert can still fire on the previous zone’s schedule.

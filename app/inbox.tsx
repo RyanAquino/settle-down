@@ -23,23 +23,60 @@ import {
 import { scheduleVerificationReceiptReminder } from '@/utils/receipt-reminders';
 import { confirmDiscardDraft } from '@/utils/discard-draft';
 import { prepareScan } from '@/utils/scan-request';
-import { theme, type } from '@/utils/theme';
+import { subscribeToUploadWaits, uploadWaiting, uploadWaitsVersion } from '@/utils/scan-sync';
+import { shadow, theme, type } from '@/utils/theme';
 
-// Where each receipt stands. The dot breathes while the backend still has work to do.
-// The label uses a text shade where the dot's color is too light for small text.
+// Where each receipt stands. The dot breathes while a photo is going up or being read.
+// The label uses a text shade where the dot's color is too light for small text, and
+// ink for a photo still on the phone, so it never reads as more of the gray date above.
+// `waiting` is a photo whose upload waits to be tried again, or for a connection.
+type ShownStatus = DraftStatus | 'waiting';
 const statuses: Record<
-  DraftStatus,
+  ShownStatus,
   { label: string; color: string; textColor?: string; busy?: boolean }
 > = {
-  uploading: { label: 'Uploading', color: theme.inkMuted, busy: true },
+  uploading: { label: 'Uploading', color: theme.inkMuted, textColor: theme.ink, busy: true },
+  waiting: { label: 'Waiting to upload', color: theme.inkMuted, textColor: theme.ink },
   reading: { label: 'Reading', color: theme.accent, busy: true },
   ready: { label: 'Ready', color: theme.success, textColor: theme.successText },
   needs_review: { label: 'Needs review', color: theme.warn, textColor: theme.warnText },
   unreadable: { label: 'Couldn’t read', color: theme.danger },
-  failed: { label: 'Try again', color: theme.danger },
+  failed: { label: 'Couldn’t finish', color: theme.danger },
 };
 
-function DraftStatusLabel({ status }: { status: DraftStatus }) {
+const NOTICE_MS = 4500;
+const NOTICE_FADE_MS = 300;
+
+// A brief note floating over the top of the list. It fades in and out, and never
+// moves the receipts under it or takes their taps.
+function InboxNotice({ text }: { text: string }) {
+  const [opacity] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    const fade = (toValue: number, duration: number) =>
+      Animated.timing(opacity, { toValue, duration, useNativeDriver: true });
+    const animation = Animated.sequence([
+      fade(1, 220),
+      Animated.delay(NOTICE_MS - 220),
+      fade(0, NOTICE_FADE_MS),
+    ]);
+    animation.start();
+    return () => animation.stop();
+  }, [opacity]);
+  return (
+    <Animated.View
+      pointerEvents="none"
+      accessible
+      accessibilityRole="alert"
+      accessibilityLiveRegion="polite"
+      style={[styles.toast, { opacity }]}
+    >
+      <View style={styles.toastDot} />
+      <Text style={styles.toastText}>{text}</Text>
+    </Animated.View>
+  );
+}
+
+function DraftStatusLabel({ status }: { status: ShownStatus }) {
   const { label, color, textColor = color, busy = false } = statuses[status];
   const pulse = useBreathing(busy, 1.6);
   return (
@@ -71,10 +108,12 @@ export default function ReceiptInboxScreen() {
     getReminderPermissionSnapshot,
     getReminderPermissionSnapshot,
   );
+  // Re-renders the labels when a photo starts or stops waiting to be uploaded again.
+  useSyncExternalStore(subscribeToUploadWaits, uploadWaitsVersion, uploadWaitsVersion);
   const noticeKey = notice?.key;
   useEffect(() => {
     if (!noticeKey) return;
-    const timeout = setTimeout(() => setDismissedNotice(noticeKey), 4500);
+    const timeout = setTimeout(() => setDismissedNotice(noticeKey), NOTICE_MS + NOTICE_FADE_MS);
     return () => clearTimeout(timeout);
   }, [noticeKey]);
 
@@ -130,7 +169,7 @@ export default function ReceiptInboxScreen() {
               );
             }}
           >
-            <Text style={styles.action}>Enable reminders</Text>
+            <Text style={styles.action}>Turn on notifications</Text>
           </PressableScale>
         )}
       </View>
@@ -173,60 +212,67 @@ export default function ReceiptInboxScreen() {
           )}
         </>
       )}
-      {notice && notice.key !== dismissedNotice && (
-        <Text accessibilityRole="alert" style={styles.missingNotice}>
-          {notice.text}
-        </Text>
-      )}
-      <FlatList
-        contentContainerStyle={[styles.list, { paddingBottom: 16 + insets.bottom }]}
-        data={drafts}
-        keyExtractor={(draft) => draft.id}
-        ListHeaderComponent={
-          failed ? (
-            <PressableScale style={styles.notice} onPress={reload}>
-              <Text style={styles.action}>Couldn’t load the inbox. Tap to retry.</Text>
-            </PressableScale>
-          ) : undefined
-        }
-        ListEmptyComponent={
-          failed ? undefined : (
-            <View style={styles.notice}>
-              <Text style={styles.name}>No saved receipts</Text>
-              <Text style={styles.meta}>Your photos and unfinished splits will appear here.</Text>
-            </View>
-          )
-        }
-        renderItem={({ item }) => {
-          const name = item.receipt?.en_shop_name || item.receipt?.jp_shop_name || 'Receipt photo';
-          const status = draftStatus(item);
-          return (
-            <View style={styles.card}>
-              <PressableScale
-                style={styles.open}
-                accessibilityLabel={`${statuses[status].label}, ${name}`}
-                onPress={() => open(item)}
-              >
-                <Image source={{ uri: draftPhotoUri(item) }} style={styles.photo} />
-                <View style={styles.details}>
-                  <Text style={styles.name} numberOfLines={2}>
-                    {name}
-                  </Text>
-                  <Text style={styles.meta}>{new Date(item.createdAt).toLocaleString()}</Text>
-                  <DraftStatusLabel status={status} />
-                </View>
+      <View style={styles.listArea}>
+        <FlatList
+          contentContainerStyle={[styles.list, { paddingBottom: 16 + insets.bottom }]}
+          data={drafts}
+          keyExtractor={(draft) => draft.id}
+          ListHeaderComponent={
+            failed ? (
+              <PressableScale style={styles.notice} onPress={reload}>
+                <Text style={styles.action}>Couldn’t load the inbox. Tap to retry.</Text>
               </PressableScale>
-              <PressableScale
-                style={styles.discard}
-                accessibilityLabel={`Discard ${name}`}
-                onPress={() => confirmDiscardDraft(item, reload)}
-              >
-                <Text style={styles.discardText}>Discard</Text>
-              </PressableScale>
-            </View>
-          );
-        }}
-      />
+            ) : undefined
+          }
+          ListEmptyComponent={
+            failed ? undefined : (
+              <View style={styles.notice}>
+                <Text style={styles.name}>No saved receipts</Text>
+                <Text style={styles.meta}>Your photos and unfinished splits will appear here.</Text>
+              </View>
+            )
+          }
+          renderItem={({ item }) => {
+            const name =
+              item.receipt?.en_shop_name || item.receipt?.jp_shop_name || 'Receipt photo';
+            const scanned = draftStatus(item);
+            const status =
+              scanned === 'uploading' && uploadWaiting(item.scan?.id) ? 'waiting' : scanned;
+            return (
+              <View style={styles.card}>
+                <PressableScale
+                  style={styles.open}
+                  accessibilityLabel={`${statuses[status].label}, ${name}`}
+                  onPress={() => open(item)}
+                >
+                  <Image
+                    testID={`receipt-thumbnail-${item.id}`}
+                    source={{ uri: draftPhotoUri(item) }}
+                    style={styles.photo}
+                  />
+                  <View style={styles.details}>
+                    <Text style={styles.name} numberOfLines={2}>
+                      {name}
+                    </Text>
+                    <Text style={styles.meta}>{new Date(item.createdAt).toLocaleString()}</Text>
+                    <DraftStatusLabel status={status} />
+                  </View>
+                </PressableScale>
+                <PressableScale
+                  style={styles.discard}
+                  accessibilityLabel={`Discard ${name}`}
+                  onPress={() => confirmDiscardDraft(item, reload)}
+                >
+                  <Text style={styles.discardText}>Discard</Text>
+                </PressableScale>
+              </View>
+            );
+          }}
+        />
+        {notice && notice.key !== dismissedNotice && (
+          <InboxNotice key={notice.key} text={notice.text} />
+        )}
+      </View>
     </SafeAreaView>
   );
 }
@@ -242,7 +288,25 @@ const styles = StyleSheet.create({
   },
   title: { ...type.title, color: theme.ink, flexShrink: 1 },
   settings: { marginLeft: 'auto', minHeight: 44, justifyContent: 'center', flexShrink: 1 },
-  missingNotice: { ...type.body, color: theme.ink, marginHorizontal: 16, marginBottom: 8 },
+  listArea: { flex: 1 },
+  toast: {
+    position: 'absolute',
+    top: 8,
+    left: 16,
+    right: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    backgroundColor: theme.surface,
+    borderRadius: theme.radius,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.borderStrong,
+    ...shadow.md,
+  },
+  toastDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: theme.inkMuted },
+  toastText: { ...type.label, color: theme.inkMuted, flexShrink: 1 },
   back: {
     width: 44,
     height: 44,
@@ -262,7 +326,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   open: { flex: 1, paddingVertical: 14, flexDirection: 'row', gap: 12, alignItems: 'center' },
-  photo: { width: 48, height: 64, borderRadius: theme.radiusSm, backgroundColor: theme.bg },
+  // The hairline keeps a white receipt's edge on the white card.
+  photo: {
+    width: 48,
+    height: 64,
+    borderRadius: theme.radiusSm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.borderStrong,
+    overflow: 'hidden',
+    backgroundColor: theme.bg,
+  },
   details: { flex: 1, gap: 3 },
   name: { ...type.body, color: theme.ink },
   meta: { ...type.label, color: theme.inkMuted },

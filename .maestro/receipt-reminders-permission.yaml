@@ -13,24 +13,24 @@ name: Deny notifications at first launch, enable them in Settings and skip misse
 - tapOn:
     id: receipt-inbox
 - assertVisible: No saved receipts
-- assertVisible: Enable reminders
+- assertVisible: Turn on notifications
 - takeScreenshot: denied-at-first-launch
 - tapOn: Back
 - tapOn:
     id: verify-offline-reminder-photo
 - assertVisible: 'You.re offline'
 - tapOn: OK
-- assertVisible: Enable reminders
+- assertVisible: Turn on notifications
 - tapOn: Uploading, Receipt photo
 - extendedWaitUntil:
     visible: CI Receipt Shop
     timeout: 30000
 - tapOn: Save for later
 - assertVisible: Ready, CI Receipt Shop
-- assertVisible: Enable reminders
+- assertVisible: Turn on notifications
 - tapOn:
     id: verify-age-receipt
-- tapOn: Enable reminders
+- tapOn: Turn on notifications
 - extendedWaitUntil:
     visible:
       id: breadcrumb

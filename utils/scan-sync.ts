@@ -45,11 +45,36 @@ let foreground = AppState.currentState !== 'background';
 let ownWrites = 0;
 const uploads = new Map<string, Promise<UploadOutcome>>();
 const failedUploads = new Map<string, { failures: number; retryAt: number }>();
+// Told whenever a photo starts or stops waiting to be uploaded again.
+const waitListeners = new Set<() => void>();
+let waitVersion = 0;
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const blocked = () => Date.now() < blockedUntil;
 // Verification builds keep a simulated offline photo in the inbox until it is opened.
 const holdsOfflinePhotos = () => Constants.expoConfig?.extra?.verifyOfflineImport === true;
+
+function waitsChanged() {
+  waitVersion++;
+  for (const listener of waitListeners) listener();
+}
+
+export function subscribeToUploadWaits(listener: () => void) {
+  waitListeners.add(listener);
+  return () => {
+    waitListeners.delete(listener);
+  };
+}
+
+// Changes whenever `uploadWaiting` may answer differently, for `useSyncExternalStore`.
+export const uploadWaitsVersion = () => waitVersion;
+
+// Whether a photo not uploaded yet is waiting rather than going up: its last upload
+// failed or was refused and is tried again after a backoff or Retry-After, the phone
+// is offline, or this build has no backend to send it to.
+export function uploadWaiting(scanId: string | undefined) {
+  return !apiBaseUrl || offline || blocked() || (scanId !== undefined && failedUploads.has(scanId));
+}
 
 function clearTimer() {
   if (timer) clearTimeout(timer);
@@ -112,12 +137,14 @@ function markUnreadable(draftId: string, scanId: string) {
 
 function block(ms: number) {
   blockedUntil = Math.max(blockedUntil, Date.now() + ms);
+  waitsChanged();
 }
 
 function noteFailedUpload(scanId: string) {
   const failures = (failedUploads.get(scanId)?.failures ?? 0) + 1;
   const backoff = Math.min(firstPoll * 2 ** (failures - 1), 60_000);
   failedUploads.set(scanId, { failures, retryAt: Date.now() + backoff });
+  waitsChanged();
 }
 
 // Why an answer no longer applies: the draft has its result already, or it was
@@ -137,7 +164,7 @@ async function sendPhoto(
   const response = await putScan(scanId, draftPhotoUri(draft), draft.scan.capturedAt);
   switch (response.kind) {
     case 'scan':
-      failedUploads.delete(scanId);
+      if (failedUploads.delete(scanId)) waitsChanged();
       if (!apply(draftId, scanId, response.scan)) return overtaken(draftId);
       pollDelay = firstPoll;
       return 'sent';
@@ -335,6 +362,7 @@ export function syncScans() {
 
 function resume() {
   failedUploads.clear();
+  waitsChanged();
   return syncScans();
 }
 
@@ -385,6 +413,7 @@ export function startScanSync() {
   const unsubscribeNetwork = NetInfo.addEventListener(({ isConnected }) => {
     const wasOffline = offline;
     offline = isConnected === false;
+    if (offline !== wasOffline) waitsChanged();
     if (offline) {
       clearTimer();
     } else if (wasOffline && !offline) {
@@ -400,6 +429,7 @@ export function startScanSync() {
     blockedUntil = 0;
     offline = false;
     failedUploads.clear();
+    waitsChanged();
     unsubscribeInbox();
     appState.remove();
     unsubscribeNetwork();
