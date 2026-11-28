@@ -333,7 +333,6 @@ test('a draft discarded while its scan is checked is never brought back', async 
 });
 
 test('a retake during an upload ignores the old photo’s answer', async () => {
-  mockExtra.verifyOfflineImport = true;
   const draft = await createPhotoDraft(samplePhoto().uri);
   stop = startScanSync();
   const release = hold('PUT');
@@ -469,7 +468,6 @@ test.each([
 );
 
 test('an explicit upload retries network failures and shares an upload already running', async () => {
-  mockExtra.verifyOfflineImport = true;
   const draft = await createPhotoDraft(samplePhoto().uri);
   stop = startScanSync();
   script('PUT', { status: 500 });
