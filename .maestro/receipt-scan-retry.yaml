@@ -1,0 +1,31 @@
+appId: com.ryan.aquino.settledown
+name: Try a scan that could not finish again
+# Preset: scan-failed-once. The first scan ends failed; the scan Try again starts ends ready.
+---
+- launchApp:
+    permissions:
+      all: allow
+- tapOn:
+    id: pick-receipt
+- extendedWaitUntil:
+    visible:
+      id: PXGGridLayout-Info
+      index: 0
+    timeout: 30000
+- tapOn:
+    id: PXGGridLayout-Info
+    index: 0
+- extendedWaitUntil:
+    visible: Couldn’t finish scanning
+    timeout: 30000
+- assertVisible: Your photo is still saved. Try scanning it again.
+- assertVisible:
+    id: retry-receipt-scan
+- takeScreenshot: scan-failed
+- tapOn:
+    id: retry-receipt-scan
+- extendedWaitUntil:
+    visible: CI Receipt Shop
+    timeout: 30000
+- assertVisible: Cranberry juice
+- takeScreenshot: retried-scan-ready

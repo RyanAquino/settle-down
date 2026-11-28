@@ -1,0 +1,34 @@
+appId: com.ryan.aquino.settledown
+name: Scan another receipt while the first is still being read
+# Preset: scan-slow. The scan stays processing until 15 s after the upload, then ends ready.
+---
+- launchApp:
+    permissions:
+      all: allow
+- tapOn:
+    id: pick-receipt
+- extendedWaitUntil:
+    visible:
+      id: PXGGridLayout-Info
+      index: 0
+    timeout: 30000
+- tapOn:
+    id: PXGGridLayout-Info
+    index: 0
+- extendedWaitUntil:
+    visible: Reading receipt
+    timeout: 15000
+- tapOn:
+    id: scan-another-receipt
+- assertVisible:
+    id: capture-receipt
+- tapOn:
+    id: receipt-inbox
+- assertVisible: Reading, Receipt photo
+- takeScreenshot: reading-in-inbox
+- extendedWaitUntil:
+    visible: Ready, CI Receipt Shop
+    timeout: 30000
+- takeScreenshot: ready-in-inbox
+- tapOn: Ready, CI Receipt Shop
+- assertVisible: Cranberry juice
