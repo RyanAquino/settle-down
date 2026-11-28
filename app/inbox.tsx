@@ -179,7 +179,7 @@ export default function ReceiptInboxScreen() {
         permission === 'enabled' && (
           <PressableScale
             testID="verify-receipt-reminder"
-            style={styles.notice}
+            style={styles.fixtureControl}
             onLongPress={() => {
               void scheduleVerificationReceiptReminder('after-background').catch(() =>
                 Alert.alert('Couldn’t schedule test reminder'),

@@ -1,7 +1,8 @@
 import { act, render, screen, userEvent } from '@testing-library/react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { pendingScan } from '@/utils/scan-request';
-import { Alert, StyleSheet, type TextStyle } from 'react-native';
+import Constants from 'expo-constants';
+import { Alert, StyleSheet, type TextStyle, type ViewStyle } from 'react-native';
 import ReceiptInboxScreen from '@/app/inbox';
 import {
   listDrafts,
@@ -20,6 +21,7 @@ import {
 } from '@/utils/receipt-reminder-lifecycle';
 
 jest.mock('@/utils/receipt-reminders', () => ({ scheduleVerificationReceiptReminder: jest.fn() }));
+jest.mock('expo-constants', () => ({ __esModule: true, default: { expoConfig: null } }));
 jest.mock('@/utils/receipt-reminder-lifecycle', () => ({
   subscribeReminderPermission: () => () => {},
   getReminderPermissionSnapshot: jest.fn(),
@@ -92,6 +94,7 @@ beforeEach(() => {
   jest.mocked(listDrafts).mockReturnValue([photo, split]);
 });
 afterEach(() => {
+  Constants.expoConfig = null;
   delete mockClock.hour12;
   jest.useRealTimers();
   jest.restoreAllMocks();
@@ -258,4 +261,21 @@ test('each receipt’s time is on the phone’s own clock, as its scan’s push 
   const shown = new Date(photo.createdAt).toLocaleString(undefined, { hour12: false });
   expect(shown).not.toBe(new Date(photo.createdAt).toLocaleString(undefined, { hour12: true }));
   expect(screen.getByText(shown)).toBeOnTheScreen();
+});
+
+test('the test reminder is a link in the inbox margins, like the other verification controls', async () => {
+  Constants.expoConfig = {
+    name: 'Settle Down',
+    slug: 'settle-down',
+    extra: { verifyReceiptReminders: true },
+  };
+  jest.mocked(getReminderPermissionSnapshot).mockReturnValue('enabled');
+  jest.mocked(listDrafts).mockReturnValue([photo]);
+  await render(<ReceiptInboxScreen />);
+  const style = (id: string) => StyleSheet.flatten(screen.getByTestId(id).props.style) as ViewStyle;
+  // A card here would run past the screen's edge: the controls sit outside the list's padding.
+  expect(style('verify-receipt-reminder').backgroundColor).toBeUndefined();
+  expect(style('verify-receipt-reminder').paddingHorizontal).toBe(
+    style('verify-age-receipt').paddingHorizontal,
+  );
 });
