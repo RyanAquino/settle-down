@@ -21,6 +21,7 @@ import {
   subscribeReminderPermission,
 } from '@/utils/receipt-reminder-lifecycle';
 import { scheduleVerificationReceiptReminder } from '@/utils/receipt-reminders';
+import { phoneClock } from '@/utils/clock';
 import { confirmDiscardDraft } from '@/utils/discard-draft';
 import { prepareScan } from '@/utils/scan-request';
 import { subscribeToUploadWaits, uploadWaiting, uploadWaitsVersion } from '@/utils/scan-sync';
@@ -254,7 +255,9 @@ export default function ReceiptInboxScreen() {
                     <Text style={styles.name} numberOfLines={2}>
                       {name}
                     </Text>
-                    <Text style={styles.meta}>{new Date(item.createdAt).toLocaleString()}</Text>
+                    <Text style={styles.meta}>
+                      {new Date(item.createdAt).toLocaleString(undefined, phoneClock())}
+                    </Text>
                     <DraftStatusLabel status={status} />
                   </View>
                 </PressableScale>

@@ -51,6 +51,8 @@ jest.mock('@/utils/scan-sync', () => ({
   uploadWaitsVersion: () => mockUploadWaits.version,
   uploadWaiting: (scanId?: string) => scanId !== undefined && mockUploadWaits.waiting.has(scanId),
 }));
+const mockClock: { hour12?: boolean } = {};
+jest.mock('@/utils/clock', () => ({ phoneClock: () => mockClock }));
 jest.mock('react-native-safe-area-context', () => ({
   SafeAreaView: jest.requireActual<typeof import('react-native')>('react-native').View,
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 34, left: 0 }),
@@ -90,6 +92,7 @@ beforeEach(() => {
   jest.mocked(listDrafts).mockReturnValue([photo, split]);
 });
 afterEach(() => {
+  delete mockClock.hour12;
   jest.useRealTimers();
   jest.restoreAllMocks();
 });
@@ -245,4 +248,14 @@ test('every thumbnail has an edge, so a white receipt does not blend into its ca
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: theme.borderStrong,
   });
+});
+
+test('each receipt’s time is on the phone’s own clock, as its scan’s push words it', async () => {
+  // An iPhone with 24-Hour Time on, whatever its locale's clock.
+  mockClock.hour12 = false;
+  jest.mocked(listDrafts).mockReturnValue([photo]);
+  await render(<ReceiptInboxScreen />);
+  const shown = new Date(photo.createdAt).toLocaleString(undefined, { hour12: false });
+  expect(shown).not.toBe(new Date(photo.createdAt).toLocaleString(undefined, { hour12: true }));
+  expect(screen.getByText(shown)).toBeOnTheScreen();
 });
