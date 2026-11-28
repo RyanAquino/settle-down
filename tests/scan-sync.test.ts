@@ -296,6 +296,26 @@ test('a 410 for the current scan starts a new one; for a replaced scan it change
   expect(requests('DELETE')).toEqual([`DELETE ${fresh!.id}`]);
 });
 
+test('a status check that fails keeps the scan and checks it again, never uploading it twice', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const scanId = draft.scan!.id;
+  await startWith();
+  script('GET', { status: 500 });
+  // The test's fetch ignores the abort signal, so a failed request stands in for a timeout.
+  const timedOut = Promise.reject(new TypeError('Network request failed'));
+  timedOut.catch(() => {});
+  script('GET', timedOut);
+  await jest.advanceTimersByTimeAsync(2000 + 3000);
+  expect(requests()).toEqual([`PUT ${scanId}`, `GET ${scanId}`, `GET ${scanId}`]);
+  expect(readDraft(draft.id)?.scan).toMatchObject({ id: scanId, status: 'queued' });
+  expect(pendingScanDeletes()).toEqual([]);
+
+  finish(scanId, 'ready');
+  await jest.advanceTimersByTimeAsync(4500);
+  expect(readDraft(draft.id)?.receipt?.en_shop_name).toBe('Market');
+  expect(requests().slice(3)).toEqual([`GET ${scanId}`, `DELETE ${scanId}`]);
+});
+
 test('a draft discarded while its scan is checked is never brought back', async () => {
   const draft = await createPhotoDraft(samplePhoto().uri);
   const scanId = draft.scan!.id;
@@ -518,6 +538,38 @@ test('different bytes under a scan ID move the photo to a new scan and delete th
   expect(next?.id).not.toBe(oldScan);
   expect(requests()).toEqual([`PUT ${oldScan}`, `PUT ${next?.id}`, `DELETE ${oldScan}`]);
   expect(dismissScanNotifications).toHaveBeenCalledWith([oldScan]);
+});
+
+test('an upload answered 410 moves the photo to a new scan without deleting the old one', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const oldScan = draft.scan!.id;
+  // Restored from a backup of a phone that deleted this scan.
+  server.deleted.add(oldScan);
+  await startWith();
+  const next = readDraft(draft.id)?.scan;
+  expect(next?.id).not.toBe(oldScan);
+  expect(next).toMatchObject({ capturedAt: draft.scan!.capturedAt, status: 'queued' });
+  expect(requests()).toEqual([`PUT ${oldScan}`, `PUT ${next?.id}`]);
+  expect(pendingScanDeletes()).toEqual([]);
+});
+
+test('a conflict under the fresh scan ID is not moved again, and its upload backs off', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const oldScan = draft.scan!.id;
+  script('PUT', { status: 409 });
+  script('PUT', { status: 409 });
+  await startWith();
+  const next = readDraft(draft.id)?.scan;
+  expect(next?.id).not.toBe(oldScan);
+  expect(next).toMatchObject({ capturedAt: draft.scan!.capturedAt, status: 'uploading' });
+  expect(requests()).toEqual([`PUT ${oldScan}`, `PUT ${next?.id}`, `DELETE ${oldScan}`]);
+
+  // Tried again under the same ID once its backoff is over.
+  await jest.advanceTimersByTimeAsync(1999);
+  expect(requests()).toHaveLength(3);
+  await jest.advanceTimersByTimeAsync(1);
+  expect(requests().slice(3)).toEqual([`PUT ${next?.id}`]);
+  expect(readDraft(draft.id)?.scan).toMatchObject({ id: next?.id, status: 'queued' });
 });
 
 test('a photo too large to upload asks for a retake', async () => {
