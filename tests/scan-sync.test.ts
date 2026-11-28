@@ -140,8 +140,12 @@ beforeEach(() => {
     let photo = '';
     let capturedAt = '';
     if (init?.body instanceof FormData) {
-      const [[, file], [, captured]] = append.mock.calls.slice(-2);
-      photo = (file as unknown as File).uri;
+      // This upload's fields: the last file appended, and the fields after it.
+      const calls = append.mock.calls;
+      const start = calls.findLastIndex(([field]) => field === 'file');
+      const fields = new Map(calls.slice(start).map(([field, value]) => [field, value]));
+      photo = (fields.get('file') as unknown as File).uri;
+      const captured = fields.get('captured_at');
       capturedAt = typeof captured === 'string' ? captured : '';
     }
     const index = server.scripted.findIndex((entry) => entry.route === route);

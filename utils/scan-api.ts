@@ -90,6 +90,26 @@ async function scanResponse(scanId: string, send: () => Promise<Response>): Prom
   return { kind: 'scan', scan: parsed.data };
 }
 
+// The capture time as this phone shows it ("12:13 AM", or "0:13" on a 24-hour
+// clock). The backend words the scan's push with it, since only the phone knows
+// which clock it uses; without one, the push says HH:MM.
+export function captureTimeLabel(capturedAt: string): string | undefined {
+  const time = new Date(capturedAt);
+  if (Number.isNaN(time.getTime())) return undefined;
+  try {
+    const shown = time.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    // The backend takes one line of at most 32 characters, and refuses the upload otherwise.
+    const label = [...shown]
+      .filter((character) => character >= ' ' && character !== '\u007f')
+      .slice(0, 32)
+      .join('')
+      .trim();
+    return label || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // Uploads a photo under the scan ID the phone chose. Sending the same photo
 // again is safe: the backend answers with the scan it already has.
 export function putScan(scanId: string, photoUri: string, capturedAt: string) {
@@ -98,6 +118,8 @@ export function putScan(scanId: string, photoUri: string, capturedAt: string) {
     const body = new FormData();
     body.append('file', photo);
     body.append('captured_at', capturedAt);
+    const label = captureTimeLabel(capturedAt);
+    if (label) body.append('captured_label', label);
     // fetch sets the multipart Content-Type with its boundary.
     return request(
       scanUrl(scanId),

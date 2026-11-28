@@ -1,7 +1,7 @@
 import { uuid } from 'expo';
 import { randomUUID } from 'node:crypto';
 import * as api from '@/utils/api';
-import { deleteScan, getScan, putPushToken, putScan } from '@/utils/scan-api';
+import { captureTimeLabel, deleteScan, getScan, putPushToken, putScan } from '@/utils/scan-api';
 import { File, setupInboxFiles } from './support/inbox-files';
 
 jest.mock('expo-file-system', () =>
@@ -87,11 +87,12 @@ test('every scan and push-token request names this installation the same way', a
   // fetch sets the multipart boundary itself.
   expect(put.headers['Content-Type']).toBeUndefined();
   expect(put.body).toBeInstanceOf(FormData);
-  const [[field, file], captured] = append.mock.calls;
+  const [[field, file], captured, label] = append.mock.calls;
   expect(field).toBe('file');
   expect(file).toBeInstanceOf(File);
   expect((file as unknown as File).uri).toBe('file:///inbox/photo.jpg');
   expect(captured).toEqual(['captured_at', capturedAt]);
+  expect(label).toEqual(['captured_label', captureTimeLabel(capturedAt)]);
 
   expect(token.headers['Content-Type']).toBe('application/json');
   expect(JSON.parse(token.body as string)).toEqual({ expo_push_token: 'ExponentPushToken[abc]' });
@@ -228,4 +229,31 @@ test('a build without a backend URL makes no requests', async () => {
   expect(await deleteScan(scanId)).toBe(false);
   expect(await putPushToken('ExponentPushToken[abc]')).toBe(false);
   expect(fetch).not.toHaveBeenCalled();
+});
+
+test('the capture time label follows the phone’s own clock, as the push shows it', () => {
+  const format = jest
+    .spyOn(Date.prototype, 'toLocaleTimeString')
+    .mockReturnValueOnce(' 2:05\u202fPM ')
+    .mockReturnValueOnce('14:05')
+    .mockReturnValueOnce('2:05\nPM' + 'x'.repeat(40));
+  expect(captureTimeLabel(capturedAt)).toBe('2:05\u202fPM');
+  expect(captureTimeLabel(capturedAt)).toBe('14:05');
+  // Never more than the one short line the backend accepts.
+  expect(captureTimeLabel(capturedAt)).toBe('2:05PM' + 'x'.repeat(26));
+  // The phone's locale and clock, hours and minutes only.
+  expect(format).toHaveBeenCalledWith(undefined, { hour: 'numeric', minute: '2-digit' });
+  expect(format.mock.contexts[0]).toEqual(new Date(capturedAt));
+});
+
+test('without a label it can show, an upload leaves it to the backend’s HH:MM', async () => {
+  jest.spyOn(Date.prototype, 'toLocaleTimeString').mockImplementation(() => {
+    throw new RangeError('no locale data');
+  });
+  expect(captureTimeLabel(capturedAt)).toBeUndefined();
+  expect(captureTimeLabel('not a time')).toBeUndefined();
+  jest.spyOn(globalThis, 'fetch').mockResolvedValue(answer(202, scanOut('queued')));
+  const append = jest.spyOn(FormData.prototype, 'append');
+  await putScan(scanId, 'file:///inbox/photo.jpg', capturedAt);
+  expect(append.mock.calls.map(([field]) => field)).toEqual(['file', 'captured_at']);
 });

@@ -60,6 +60,7 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
 - `utils/scan-api.ts` is the client for `PUT`/`GET`/`DELETE /api/v1/receipts/scans/{scan_id}` and `PUT /api/v1/receipts/push-token`.
   It never throws; each answer comes back as a kind (`scan`, `missing`, `deleted`, `conflict`, `too-large`, `busy` with its `Retry-After`, `error`).
   An upload cannot resume, so its time limit grows with the photo's size (enough for about 0.5 Mbps, and at least a minute) instead of cutting a large photo off at the same point on every try.
+  Each upload also sends `captured_label`, the capture time as this phone's clock shows it ("12:13 AM" or "0:13"), which the backend uses in the push; it is kept to the one short line the backend accepts, since a refused upload would only be retried.
 - `utils/scan-sync.ts` is a single-flight loop started by the root layout.
   It runs on launch, on return to the foreground, on a NetInfo reconnect and (debounced) on inbox changes, and polls from 2 to 10 seconds while a scan is queued or processing.
   It uploads drafts still `uploading`, checks queued and processing scans, saves results, and then deletes the server scan through the persisted list in `utils/scan-deletes.ts`.
