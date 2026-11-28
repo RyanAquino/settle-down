@@ -85,6 +85,26 @@ export function parseReceiptReminder(data: unknown): { draftIds: string[] } | nu
   }
 }
 
+// A reminder is delivered hours after it is scheduled, from what the phone knew
+// then. A photo the backend has accepted may be finished, and announced by push,
+// by the time it shows, so its copy names no result.
+function photoReminder(scan: ReceiptDraft['scan']) {
+  switch (scan?.status) {
+    case 'uploading':
+      return 'Your saved receipt will be scanned when you next open the app.';
+    case 'queued':
+    case 'processing':
+      return 'Your saved receipt was sent for scanning. Check your inbox for the result.';
+    case 'unreadable':
+      return 'Couldn’t read your saved receipt. Retake the photo?';
+    case 'failed':
+      return 'Couldn’t finish scanning your saved receipt. Try again?';
+    case undefined:
+      // Kept off the network until it is opened, or saved before background scans.
+      return 'Ready to scan your saved receipt?';
+  }
+}
+
 function reminderContent(drafts: ReceiptDraft[], morningDate?: string, scheduledZone?: string) {
   let body: string;
   if (drafts.length > 1) {
@@ -92,13 +112,7 @@ function reminderContent(drafts: ReceiptDraft[], morningDate?: string, scheduled
   } else {
     const { receipt, edits, scan } = drafts[0];
     if (!receipt) {
-      // A photo still uploading or being read opens its result once it is in.
-      body =
-        scan?.status === 'unreadable'
-          ? 'Couldn’t read your saved receipt. Retake the photo?'
-          : scan?.status === 'failed'
-            ? 'Couldn’t finish scanning your saved receipt. Try again?'
-            : 'Ready to scan your saved receipt?';
+      body = photoReminder(scan);
     } else {
       const count = receipt.receipt_items.filter(
         (item) => !edits?.assignments[item.item_order],

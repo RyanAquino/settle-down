@@ -45,6 +45,9 @@ Native builds and Android pick results up when the app opens instead, because th
 
 Settle Down schedules local notifications in the SDK 58 Expo Go app. Allow notifications for Expo Go when you first leave a receipt for later. The three-hour reminder keeps its original deadline. Receipts due the next morning share a 9 AM reminder. If you change time zones while Expo Go is closed, the pending morning alert can still fire on the previous zone’s schedule. Reopening Settle Down before delivery updates it to the current zone.
 
+A reminder for a single receipt says where its scan stands.
+It never asks you to scan a photo the backend already has, because that scan may have finished, and been announced by push, long before the reminder fires.
+
 On iOS, tapping a reminder while Expo Go is in the background returns to the saved receipt. If Expo Go was fully closed, the alert still appears. Tapping it can open Expo Go Home, where you can select Settle Down from **Recently Opened**.
 
 ## Tech stack

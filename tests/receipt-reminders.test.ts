@@ -37,6 +37,8 @@ jest.mock('expo-notifications', () => ({
 }));
 
 const pending = new Map<string, Notifications.NotificationRequestInput>();
+// A new photo's draft is uploading until the backend accepts it.
+const uploadingBody = 'Your saved receipt will be scanned when you next open the app.';
 const savedAt = new Date(2026, 10, 30, 23, 15);
 const threeHours = 3 * 60 * 60 * 1000;
 const morningId = 'receipt-reminder:morning:2026-12-01';
@@ -102,7 +104,7 @@ test('Expo Go schedules three elapsed hours and one month-end calendar fallback'
     minute: 0,
     second: 0,
   });
-  expect(pending.get(elapsedId)?.content.body).toBe('Ready to scan your saved receipt?');
+  expect(pending.get(elapsedId)?.content.body).toBe(uploadingBody);
   await syncReceiptReminders();
   expect(Notifications.scheduleNotificationAsync).toHaveBeenCalledTimes(2);
 
@@ -191,7 +193,7 @@ test('an iOS native build uses the floating Gregorian calendar module for mornin
     morningId,
     '2026-12-01',
     'Receipt reminder',
-    'Ready to scan your saved receipt?',
+    uploadingBody,
     {
       morningDate: '2026-12-01',
       type: 'receipt-reminder',
@@ -340,15 +342,23 @@ test.each([
   expect(parseReceiptReminder(data)).toBeNull(),
 );
 
-test('a saved photo the scan could not finish asks for the next step', async () => {
+// A reminder fires hours later, from what the phone knew when it was scheduled.
+// Once a scan is with the backend, its result may already be in, or announced by push.
+test('a saved photo’s reminder says where its scan stands, never asking to scan a photo already sent', async () => {
   const draft = await createPhotoDraft(samplePhoto().uri);
+  const { scan, ...photoOnly } = draft;
   const elapsed = () => pending.get('receipt-reminder:elapsed:' + draft.id)?.content.body;
+  const reading = 'Your saved receipt was sent for scanning. Check your inbox for the result.';
   for (const [status, body] of [
+    ['uploading', uploadingBody],
+    ['queued', reading],
+    ['processing', reading],
     ['unreadable', 'Couldn’t read your saved receipt. Retake the photo?'],
     ['failed', 'Couldn’t finish scanning your saved receipt. Try again?'],
-    ['processing', 'Ready to scan your saved receipt?'],
+    // Kept off the network until opened (verification builds), or saved before background scans.
+    [undefined, 'Ready to scan your saved receipt?'],
   ] as const) {
-    saveDraft({ ...draft, scan: { ...draft.scan!, status } });
+    saveDraft(status ? { ...draft, scan: { ...scan!, status } } : photoOnly);
     await syncReceiptReminders();
     expect(elapsed()).toBe(body);
     expect(pending.get(morningId)?.content.body).toBe(body);
