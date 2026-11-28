@@ -417,6 +417,7 @@ Permanent setup failures and app assertions are never retried. The setup budget
 is separate from the 25-minute exploration deadline. The first scenario reset reuses
 the runner's fresh install only while no flow has touched the app; later resets
 still reinstall it.
+A reinstalling reset stops and uninstalls the previous app before it resets the fixture, so a background scan poll from that app cannot land among the next scenario's requests.
 Every tool reports remaining time/calls. The adapter reserves two minutes for
 final submission, stops starting UI work that could consume that reserve, and
 keeps `submit_plan` available after exploration/call limits. Maestro MCP runs

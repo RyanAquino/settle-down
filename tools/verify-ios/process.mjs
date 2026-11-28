@@ -138,10 +138,23 @@ export function stopProcess(child, { signal = 'SIGTERM', timeout = 1000 } = {}) 
   });
 }
 
-export async function resetScenario({ udid, appPath, appId, fixture, phase, token, signal }) {
-  await fixtureControl('/__reset', { token, body: { preset: fixture, phase }, signal });
-  await run('xcrun', ['simctl', 'terminate', udid, appId], { allowFailure: true, signal });
-  await run('xcrun', ['simctl', 'uninstall', udid, appId], { allowFailure: true, signal });
-  await run('xcrun', ['simctl', 'install', udid, appPath], { signal });
-  await run('xcrun', ['simctl', 'launch', udid, appId], { signal });
+export async function resetScenario({
+  udid,
+  appPath,
+  appId,
+  fixture,
+  phase,
+  token,
+  signal,
+  resetFixture = fixtureControl,
+  runCommand = run,
+}) {
+  // Stop the previous app before clearing the fixture: its background scan sync
+  // polls every few seconds, and a poll landing after the reset would be recorded
+  // (and answered) as the next scenario's.
+  await runCommand('xcrun', ['simctl', 'terminate', udid, appId], { allowFailure: true, signal });
+  await runCommand('xcrun', ['simctl', 'uninstall', udid, appId], { allowFailure: true, signal });
+  await resetFixture('/__reset', { token, body: { preset: fixture, phase }, signal });
+  await runCommand('xcrun', ['simctl', 'install', udid, appPath], { signal });
+  await runCommand('xcrun', ['simctl', 'launch', udid, appId], { signal });
 }
