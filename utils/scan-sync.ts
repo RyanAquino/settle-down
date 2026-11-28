@@ -175,7 +175,9 @@ export async function uploadScan(draftId: string, attempts = 1): Promise<UploadO
     if (draft.receipt) return 'sent';
     const outcome = await upload(draftId, adopt(draft).scan.id);
     if (outcome !== 'error' || attempt >= attempts) {
-      if (outcome === 'sent') schedule();
+      // The loop takes over from here: it polls an accepted scan, and tries a
+      // failed or refused upload again after its backoff or Retry-After.
+      schedule();
       return outcome;
     }
     await wait(1000 * 2 ** (attempt - 1));

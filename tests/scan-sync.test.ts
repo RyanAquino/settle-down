@@ -407,6 +407,42 @@ test('an upload that fails backs off, and returning to the app retries it at onc
   expect(readDraft(draft.id)?.scan?.status).toBe('uploading');
 });
 
+// The third failure backs off 8 seconds; a refusal waits for its Retry-After.
+test.each([
+  ['fails', [{ status: 500 }, { status: 500 }, { status: 500 }], 'error', 11_000],
+  ['is refused', [{ status: 503, headers: { 'Retry-After': '5' } }], 'busy', 5000],
+] as const)(
+  'a Try again whose upload %s is retried by itself while the app stays open',
+  async (_, answers, outcome, due) => {
+    const draft = await createPhotoDraft(samplePhoto().uri);
+    const failed = draft.scan!.id;
+    await startWith();
+    finish(failed, 'failed');
+    await jest.advanceTimersByTimeAsync(2000);
+    expect(readDraft(draft.id)?.scan?.status).toBe('failed');
+    // Nothing is left to poll, so the loop is idle.
+    await jest.advanceTimersByTimeAsync(60_000);
+    const before = requests().length;
+
+    const next = retryScan(draft.id, failed)!;
+    for (const answer of answers) script('PUT', answer);
+    const upload = uploadScan(draft.id, 3);
+    await jest.advanceTimersByTimeAsync(3000);
+    expect(await upload).toBe(outcome);
+    expect(requests().slice(before)).toEqual(answers.map(() => `PUT ${next.scan.id}`));
+
+    await jest.advanceTimersByTimeAsync(due - 3001);
+    expect(requests()).toHaveLength(before + answers.length);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(requests().slice(before + answers.length)).toEqual([
+      `DELETE ${failed}`,
+      `PUT ${next.scan.id}`,
+    ]);
+    expect(readDraft(draft.id)?.scan).toMatchObject({ id: next.scan.id, status: 'queued' });
+    expect(pendingScanDeletes()).toEqual([]);
+  },
+);
+
 test('an explicit upload retries network failures and shares an upload already running', async () => {
   mockExtra.verifyOfflineImport = true;
   const draft = await createPhotoDraft(samplePhoto().uri);
