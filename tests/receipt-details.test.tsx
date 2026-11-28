@@ -222,3 +222,21 @@ test('an original name shows under the English one only when it differs', async 
   expect(within(screen.getByTestId('receipt-item-1')).getByText('Juice')).toBeOnTheScreen();
   expect(screen.queryByText('JUICE')).toBeNull();
 });
+
+test('a receipt opens in a group that keeps its currency, and warns in one that does not', async () => {
+  await openScanned({ ...lawson, currency: 'JPY' }, [ph, jp]);
+  expect(screen.getByTestId('receipt-group')).toHaveTextContent(/^Nov JP 2026/);
+  expect(screen.queryByTestId('receipt-currency-warning')).toBeNull();
+
+  await userEvent.setup().press(screen.getByTestId('receipt-group'));
+  await userEvent.setup().press(screen.getByTestId('group-ph'));
+  expect(screen.getByTestId('receipt-currency-warning')).toHaveTextContent(
+    'This receipt is in JPY, but PH 2026 records PHP. Amounts are not converted.',
+  );
+});
+
+test('a receipt with no known currency opens in the first group, with no warning', async () => {
+  await openScanned(lawson, [ph, jp]);
+  expect(screen.getByTestId('receipt-group')).toHaveTextContent(/^PH 2026/);
+  expect(screen.queryByTestId('receipt-currency-warning')).toBeNull();
+});

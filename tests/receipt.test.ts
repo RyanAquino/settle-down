@@ -216,3 +216,10 @@ test.each([0, -1, NaN])('no rate (%d) means no included tax', (rate) => {
   expect(includedTax(lawson, rate, 'JPY')).toBeNull();
   expect(includedTax({ ...lawson, total_amount: 0 }, 8, 'JPY')).toBeNull();
 });
+
+test('a scan says which currency it is printed in, when the backend could tell', () => {
+  const base = { ...lawson, receipt_date: '2026-11-28T12:34:00+09:00' };
+  expect(receiptSchema.parse({ ...base, currency: 'JPY' }).currency).toBe('JPY');
+  expect(receiptSchema.parse({ ...base, currency: null }).currency).toBeNull();
+  expect(receiptSchema.parse({ ...base, currency: undefined }).currency).toBeUndefined();
+});

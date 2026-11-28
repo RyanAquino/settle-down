@@ -106,6 +106,7 @@ The installation ID (`utils/installation.ts`) is a UUID stored once in the docum
   Whole amounts drop `.00`.
   Until a group is selected, amounts are plain numbers with no symbol.
   Don't hardcode a currency symbol.
+  A scan from a backend that reads it carries the receipt's own ISO `currency`: a new receipt starts in the first group with that currency, and the details screen warns under GROUP when the chosen group's differs, because Settle Up records the group's currency and nothing converts.
 - **Multipart upload:** SDK 56+ replaced the global `fetch` with `expo/fetch`.
   Its FormData doesn't accept React Native's `{ uri, type, name }` objects, so append `new File(uri)` from `expo-file-system`.
   Never set `Content-Type` manually on multipart requests, because fetch has to add the boundary itself.

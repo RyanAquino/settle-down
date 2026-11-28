@@ -51,6 +51,9 @@ export const receiptSchema = z.object({
     .transform((v) => new Date(v))
     .refine((v) => !Number.isNaN(v.getTime())),
   receipt_image_url: z.string().optional(),
+  // The ISO 4217 code of the currency the receipt is printed in, when the backend
+  // could tell. Absent from older backends and from results stored before it.
+  currency: z.string().nullable().optional(),
   // Present only from backends that reconcile receipts themselves.
   decimal_places: z.number().int().optional(),
   adjustments: z.array(adjustmentSchema).optional(),

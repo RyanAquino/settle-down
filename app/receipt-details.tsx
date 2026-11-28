@@ -339,7 +339,10 @@ function ReceiptEditor({
         setGroups(items);
         setGroupsFetchAttempts(0);
         const saved = latest.current.group;
-        const group = saved ? (items.find((g) => g.id === saved.id) ?? saved) : items[0];
+        // A new receipt starts in a group that keeps its currency, when one does.
+        const group = saved
+          ? (items.find((g) => g.id === saved.id) ?? saved)
+          : (items.find((g) => receipt.currency && g.currency === receipt.currency) ?? items[0]);
         if (group) {
           changeEdits({ group });
           void fetchGroupUsers(group.id);
@@ -350,7 +353,7 @@ function ReceiptEditor({
         if (request === requests.current.groups) setIsLoadingGroups(false);
       }
     },
-    [apiBaseUrl, changeEdits, fetchGroupUsers],
+    [apiBaseUrl, changeEdits, fetchGroupUsers, receipt.currency],
   );
 
   useEffect(() => {
@@ -549,6 +552,9 @@ function ReceiptEditor({
   const currency = edits.group?.currency ?? null;
   // What the prices already hold, shown instead of the 0 that is added on top.
   const taxInside = taxIncluded ? includedTax(current, editableTaxPercentage, currency) : null;
+  // Settle Up records the group's currency and nothing converts, so say when they differ.
+  const otherCurrency =
+    receipt.currency && currency && receipt.currency !== currency ? receipt.currency : null;
   const shopName = shopInfo.en_shop_name || shopInfo.jp_shop_name;
   const shopOriginal = shopInfo.en_shop_name
     ? secondaryName(shopInfo.en_shop_name, shopInfo.jp_shop_name)
@@ -635,38 +641,46 @@ function ReceiptEditor({
 
         {/* Group — compact single-line pill card */}
         <Entrance delay={70} style={styles.groupCard}>
-          <Text style={styles.eyebrow}>GROUP</Text>
-          {!apiBaseUrl && (
-            <Text style={styles.retryBtnText}>This build is missing its backend URL.</Text>
-          )}
-          {groupsError && (
-            <PressableScale
-              style={styles.retryBtn}
-              haptic="light"
-              onPress={() => {
-                void fetchSettleUpGroups(false);
-              }}
-            >
-              <Text style={styles.retryBtnText}>{groupsError} Retry</Text>
-            </PressableScale>
-          )}
-          {isLoadingGroups && !edits.group ? (
-            <ActivityIndicator size="small" color={theme.ink} />
-          ) : (
-            <PressableScale
-              style={styles.groupValue}
-              testID="receipt-group"
-              scaleTo={0.97}
-              onPress={showGroupPicker}
-              disabled={groups.length === 0}
-            >
-              <Text
-                style={[styles.groupValueText, groups.length === 0 && styles.fieldValueTextDim]}
+          <View style={styles.groupRow}>
+            <Text style={styles.eyebrow}>GROUP</Text>
+            {!apiBaseUrl && (
+              <Text style={styles.retryBtnText}>This build is missing its backend URL.</Text>
+            )}
+            {groupsError && (
+              <PressableScale
+                style={styles.retryBtn}
+                haptic="light"
+                onPress={() => {
+                  void fetchSettleUpGroups(false);
+                }}
               >
-                {edits.group ? getSelectedGroupName() : 'No groups'}
-              </Text>
-              {groups.length > 0 && <Text style={styles.chev}>↓</Text>}
-            </PressableScale>
+                <Text style={styles.retryBtnText}>{groupsError} Retry</Text>
+              </PressableScale>
+            )}
+            {isLoadingGroups && !edits.group ? (
+              <ActivityIndicator size="small" color={theme.ink} />
+            ) : (
+              <PressableScale
+                style={styles.groupValue}
+                testID="receipt-group"
+                scaleTo={0.97}
+                onPress={showGroupPicker}
+                disabled={groups.length === 0}
+              >
+                <Text
+                  style={[styles.groupValueText, groups.length === 0 && styles.fieldValueTextDim]}
+                >
+                  {edits.group ? getSelectedGroupName() : 'No groups'}
+                </Text>
+                {groups.length > 0 && <Text style={styles.chev}>↓</Text>}
+              </PressableScale>
+            )}
+          </View>
+          {otherCurrency && edits.group && (
+            <Text testID="receipt-currency-warning" style={styles.currencyWarning}>
+              This receipt is in {otherCurrency}, but {edits.group.name} records {currency}. Amounts
+              are not converted.
+            </Text>
           )}
         </Entrance>
 
@@ -1314,17 +1328,17 @@ const styles = StyleSheet.create({
     borderColor: theme.border,
     paddingHorizontal: 14,
     paddingVertical: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    justifyContent: 'center',
     minHeight: 48,
     ...shadow.sm,
   },
+  groupRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   groupValue: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   groupValueText: { fontSize: 14, color: theme.ink, fontWeight: '600', letterSpacing: -0.2 },
   fieldValueTextDim: { color: theme.inkFaint, fontWeight: '400' },
   chev: { fontSize: 12, color: theme.inkFaint, marginLeft: 2 },
   mutedHint: { fontSize: 13, color: theme.inkFaint, marginTop: 4 },
+  currencyWarning: { ...type.label, color: theme.warnText, marginTop: 8 },
   retryBtn: {
     paddingHorizontal: 12,
     paddingVertical: 6,
