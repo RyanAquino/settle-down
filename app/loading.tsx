@@ -78,6 +78,8 @@ function ScanReceipt({ id }: { id: string }) {
   // Set while this screen sends a photo, so the state it replaces stays hidden.
   const [sending, setSending] = useState(false);
   const [camera, setCamera] = useState(saved?.retake === true);
+  // A retaken photo, shown from the camera's copy while it is saved into the draft.
+  const [retaken, setRetaken] = useState<string>();
   const [leaving, setLeaving] = useState<Leaving | null>(null);
   const [focused, setFocused] = useState(false);
   // The draft was submitted or discarded on another screen, so there is nothing left to wait on.
@@ -291,16 +293,19 @@ function ScanReceipt({ id }: { id: string }) {
     if (!draft) return;
     setCamera(false);
     setSending(true);
+    setRetaken(photoUri);
     let next: ReceiptDraft | null;
     try {
       next = await retakeScan(draft.id, photoUri);
     } catch {
       if (!mounted.current) return;
       setSending(false);
+      setRetaken(undefined);
       Alert.alert('Couldn’t save the new photo', 'Please try again.');
       return;
     }
     if (!mounted.current) return;
+    setRetaken(undefined);
     if (!next) {
       // Submitted or discarded meanwhile, or its result came in; following the draft handles both.
       setSending(false);
@@ -327,7 +332,7 @@ function ScanReceipt({ id }: { id: string }) {
   }
 
   const phase = sending && !leaving ? 'uploading' : phaseOf(draft);
-  const photoUri = draft ? draftPhotoUri(draft) : (selection?.photoUri ?? '');
+  const photoUri = retaken ?? (draft ? draftPhotoUri(draft) : (selection?.photoUri ?? ''));
 
   if (!leaving && (phase === 'unreadable' || phase === 'failed')) {
     const unreadable = phase === 'unreadable';
@@ -425,7 +430,12 @@ function ScanProgress({
         {/* Photo card — polaroid style with scan beam */}
         <Entrance distance={18} style={[styles.photoCard, { height: PHOTO_H }]}>
           {photoUri ? (
-            <Image source={{ uri: photoUri }} style={styles.photo} resizeMode="cover" />
+            <Image
+              testID="receipt-photo"
+              source={{ uri: photoUri }}
+              style={styles.photo}
+              resizeMode="cover"
+            />
           ) : (
             <View style={[styles.photo, styles.photoPlaceholder]} />
           )}

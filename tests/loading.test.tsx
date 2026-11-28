@@ -479,6 +479,39 @@ test('a consumed request cannot be started again after remount', async () => {
   expect(listDrafts()).toHaveLength(1);
 });
 
+test('a retaken photo shows while it is copied into the draft, never the unreadable one', async () => {
+  uploadAnswers('unreadable');
+  const user = userEvent.setup();
+  await render(<LoadingScreen />);
+  await user.press(await screen.findByRole('button', { name: 'Retake photo' }));
+  const [draft] = listDrafts();
+  const retaken = new File(Paths.document, 'retake.jpg');
+  retaken.writeSync('second photo');
+  mockRetake.uri = retaken.uri;
+  const copy = jest.spyOn(File.prototype, 'copy');
+  let copied!: () => void;
+  copy.mockImplementationOnce(function (this: File, destination: File) {
+    return new Promise<void>((resolve) => {
+      copied = () => {
+        copy.mockRestore();
+        void this.copy(destination).then(resolve);
+      };
+    });
+  });
+  uploadAnswers('queued');
+  await user.press(screen.getByRole('button', { name: 'Take photo' }));
+  expect(screen.getByText('Uploading receipt')).toBeOnTheScreen();
+  expect(screen.getByTestId('receipt-photo')).toHaveProp('source', { uri: retaken.uri });
+
+  await act(() => copied());
+  expect(await screen.findByText('Reading receipt')).toBeOnTheScreen();
+  const current = readDraft(draft.id)!;
+  expect(current.photoName).not.toBe(draft.photoName);
+  expect(screen.getByTestId('receipt-photo')).toHaveProp('source', {
+    uri: draftPhotoUri(current),
+  });
+});
+
 test('a receipt discarded while its retaken photo is copying returns to the inbox', async () => {
   uploadAnswers('unreadable');
   const user = userEvent.setup();
