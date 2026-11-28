@@ -171,7 +171,10 @@ test.each(['error', 'busy'] as const)(
 
     await act(() => router.back());
     await waitFor(() => expect(history()).toEqual(['index', 'inbox']));
-    expect(alert).toHaveBeenCalledWith('Couldn’t upload receipt', expect.any(String));
+    expect(alert).toHaveBeenCalledWith(
+      'Couldn’t upload receipt',
+      'Your receipt is saved in your inbox and will be scanned automatically.',
+    );
   },
 );
 
@@ -188,7 +191,10 @@ test('a saved photo whose upload fails under another receipt goes back to the in
 
   await act(() => router.back());
   await waitFor(() => expect(history()).toEqual(['index', 'inbox']));
-  expect(alert).toHaveBeenCalledWith('Couldn’t upload receipt', expect.any(String));
+  expect(alert).toHaveBeenCalledWith(
+    'Couldn’t upload receipt',
+    'Your receipt is saved in your inbox and will be scanned automatically.',
+  );
 });
 
 test('a photo that went up while another screen covered its failed upload stays to be read', async () => {

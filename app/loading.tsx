@@ -171,9 +171,12 @@ function ScanReceipt({ id }: { id: string }) {
       if (saved && !reminder && router.canGoBack()) router.back();
       else router.replace('/inbox');
       await receiptLeftForLater();
+      // The sync loop uploads it by itself: once a connection is back, or after a short wait.
       Alert.alert(
         title,
-        'Your receipt is saved in your inbox and will be scanned once the app is back online.',
+        offline
+          ? 'Your receipt is saved and will be scanned once your phone is back online.'
+          : 'Your receipt is saved in your inbox and will be scanned automatically.',
       );
     },
     [saved, reminder],

@@ -110,7 +110,12 @@ const receipt = {
   receipt_date: new Date('2026-11-16T00:00:00Z'),
 };
 const offlineAlert = [
-  'Your receipt is saved in your inbox and will be scanned once the app is back online.',
+  'You’re offline',
+  'Your receipt is saved and will be scanned once your phone is back online.',
+];
+const failedUploadAlert = [
+  'Couldn’t upload receipt',
+  'Your receipt is saved in your inbox and will be scanned automatically.',
 ];
 
 // What the sync loop saves once the server answers.
@@ -288,7 +293,7 @@ test.each([false, true])(
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/inbox'));
     expect(listDrafts()[0].scan?.status).toBe('uploading');
     expect(receiptLeftForLater).toHaveBeenCalledTimes(1);
-    expect(alert).toHaveBeenCalledWith('You’re offline', ...offlineAlert);
+    expect(alert).toHaveBeenCalledWith(...offlineAlert);
     expect(uploadScan).not.toHaveBeenCalled();
   },
 );
@@ -298,9 +303,7 @@ test.each(['error', 'busy'] as const)(
   async (outcome) => {
     uploadAnswers('queued', outcome);
     await render(<LoadingScreen />);
-    await waitFor(() =>
-      expect(alert).toHaveBeenCalledWith('Couldn’t upload receipt', ...offlineAlert),
-    );
+    await waitFor(() => expect(alert).toHaveBeenCalledWith(...failedUploadAlert));
     expect(router.replace).toHaveBeenCalledWith('/inbox');
     expect(listDrafts()).toHaveLength(1);
   },
@@ -356,7 +359,7 @@ test.each([true, false])(
     await render(<LoadingScreen />);
     if (enabled) {
       await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/inbox'));
-      expect(alert).toHaveBeenCalledWith('You’re offline', ...offlineAlert);
+      expect(alert).toHaveBeenCalledWith(...offlineAlert);
       expect(listDrafts()[0].scan).toBeUndefined();
       expect(NetInfo.fetch).not.toHaveBeenCalled();
       expect(uploadScan).not.toHaveBeenCalled();
