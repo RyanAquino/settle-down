@@ -14,11 +14,7 @@ import {
   saveDraft,
   type DraftScan,
 } from '@/utils/receipt-inbox';
-import {
-  receiptLeftForLater,
-  setActiveReceiptDraft,
-  setScanWaitingScreen,
-} from '@/utils/receipt-reminder-lifecycle';
+import { setActiveReceiptDraft, setScanWaitingScreen } from '@/utils/receipt-reminder-lifecycle';
 import { pendingScanDeletes } from '@/utils/scan-deletes';
 import { dismissScanNotifications } from '@/utils/scan-notifications';
 import { prepareScan } from '@/utils/scan-request';
@@ -38,7 +34,6 @@ jest.mock('expo-file-system', () =>
 jest.mock('@/utils/receipt-reminder-lifecycle', () => ({
   setActiveReceiptDraft: jest.fn(),
   setScanWaitingScreen: jest.fn(() => jest.fn()),
-  receiptLeftForLater: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock('@/utils/scan-notifications', () => ({ dismissScanNotifications: jest.fn() }));
 // The screen drives these; the sync loop's own tests cover the network.
@@ -200,7 +195,6 @@ test('Scan another, the only action while reading, leaves the receipt reading in
   expect(screen.getAllByRole('button')).toEqual([scanAnother]);
   await userEvent.setup().press(scanAnother);
   expect(router.dismissTo).toHaveBeenCalledWith('/');
-  expect(receiptLeftForLater).not.toHaveBeenCalled();
 });
 
 test('an unreadable photo is retaken in the same draft, and closing the camera keeps the original', async () => {
@@ -258,7 +252,6 @@ test.each([false, true])(
     await render(<LoadingScreen />);
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/inbox'));
     expect(listDrafts()[0].scan?.status).toBe('uploading');
-    expect(receiptLeftForLater).toHaveBeenCalledTimes(1);
     expect(alert).toHaveBeenCalledWith(...offlineAlert);
     expect(uploadScan).not.toHaveBeenCalled();
   },
@@ -313,7 +306,6 @@ test.each([
     );
     expect(listDrafts()).toEqual([]);
     expect(uploadScan).not.toHaveBeenCalled();
-    expect(receiptLeftForLater).not.toHaveBeenCalled();
   },
 );
 

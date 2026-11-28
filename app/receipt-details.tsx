@@ -54,7 +54,6 @@ import {
   type ReceiptDraft,
   type ReceiptEdits,
 } from '@/utils/receipt-inbox';
-import { receiptLeftForLater } from '@/utils/receipt-reminder-lifecycle';
 import { dismissScanNotifications } from '@/utils/scan-notifications';
 import { useActiveReceiptDraft } from '@/utils/use-active-receipt-draft';
 import { retryApiCall } from '@/utils/retry';
@@ -591,10 +590,8 @@ function ReceiptEditor({
               <PressableScale
                 disabled={isSyncing}
                 onPress={() => {
-                  if (changeEdits({})) {
-                    router.dismissTo('/inbox');
-                    void receiptLeftForLater();
-                  }
+                  // Saving the draft reschedules its reminders through the inbox.
+                  if (changeEdits({})) router.dismissTo('/inbox');
                 }}
               >
                 <Text style={styles.summaryActionText}>Save for later</Text>

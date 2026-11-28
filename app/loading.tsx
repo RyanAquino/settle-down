@@ -14,7 +14,7 @@ import {
   subscribeToInbox,
   type ReceiptDraft,
 } from '@/utils/receipt-inbox';
-import { receiptLeftForLater, setScanWaitingScreen } from '@/utils/receipt-reminder-lifecycle';
+import { setScanWaitingScreen } from '@/utils/receipt-reminder-lifecycle';
 import { dismissScanNotifications } from '@/utils/scan-notifications';
 import { retakeScan, retryScan, syncScans, uploadScan } from '@/utils/scan-sync';
 import { useActiveReceiptDraft } from '@/utils/use-active-receipt-draft';
@@ -162,12 +162,11 @@ function ScanReceipt({ id }: { id: string }) {
   }, [focused, hasReceipt, draftId, reminder]);
 
   const exitToInbox = useCallback(
-    async (offline: boolean) => {
+    (offline: boolean) => {
       const title = offline ? 'You’re offline' : 'Couldn’t upload receipt';
       setLeaving(offline ? { title, note: 'Saving offline' } : { title });
       if (saved && !reminder && router.canGoBack()) router.back();
       else router.replace('/inbox');
-      await receiptLeftForLater();
       // The sync loop uploads it by itself: once a connection is back, or after a short wait.
       Alert.alert(
         title,
@@ -183,15 +182,15 @@ function ScanReceipt({ id }: { id: string }) {
   // screen covers this one would replace or close that screen instead, so this waits
   // until it is back on top, and stays if the photo has gone up by then.
   const leave = useCallback(
-    async (target: string, offline: boolean) => {
+    (target: string, offline: boolean) => {
       if (onTop.current) {
-        await exitToInbox(offline);
+        exitToInbox(offline);
         return;
       }
       setSending(false);
       whenBack.current = () => {
         const current = readDraft(target);
-        if (current && phaseOf(current) === 'uploading') void exitToInbox(offline);
+        if (current && phaseOf(current) === 'uploading') exitToInbox(offline);
       };
     },
     [exitToInbox],
@@ -204,7 +203,7 @@ function ScanReceipt({ id }: { id: string }) {
       const network = offline ? { isConnected: false } : await NetInfo.fetch().catch(() => null);
       if (!mounted.current) return;
       if (network?.isConnected === false) {
-        await leave(target.id, true);
+        leave(target.id, true);
         return;
       }
       const outcome = await uploadScan(target.id, 3);
@@ -214,7 +213,7 @@ function ScanReceipt({ id }: { id: string }) {
       if (next) setDraft(next);
       else setMissing(true);
       setSending(false);
-      if (outcome === 'busy' || outcome === 'error') await leave(target.id, false);
+      if (outcome === 'busy' || outcome === 'error') leave(target.id, false);
     },
     [leave],
   );

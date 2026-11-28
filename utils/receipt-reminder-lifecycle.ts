@@ -90,16 +90,6 @@ function synchronize() {
   void syncReceiptReminders().catch(reportReminderError);
 }
 
-// Never asks for permission: the first launch already did, once.
-export async function receiptLeftForLater() {
-  if (!native) return;
-  try {
-    await syncReceiptReminders();
-  } catch (error) {
-    reportReminderError(error);
-  }
-}
-
 export async function openReminderSettings() {
   try {
     if (Platform.OS === 'ios') {

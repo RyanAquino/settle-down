@@ -21,7 +21,6 @@ jest.mock('expo-file-system', () =>
 jest.mock('@/utils/scan-notifications', () => ({ dismissScanNotifications: jest.fn() }));
 jest.mock('@/utils/receipt-reminder-lifecycle', () => ({
   setActiveReceiptDraft: jest.fn(),
-  receiptLeftForLater: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock('expo-router', () => ({
   useFocusEffect: (effect: () => void) => {

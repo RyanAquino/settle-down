@@ -38,7 +38,6 @@ jest.mock('expo-file-system', () =>
 jest.mock('@/utils/receipt-reminder-lifecycle', () => ({
   setActiveReceiptDraft: jest.fn(() => jest.fn()),
   setScanWaitingScreen: jest.fn(() => jest.fn()),
-  receiptLeftForLater: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock('@/utils/scan-notifications', () => ({ dismissScanNotifications: jest.fn() }));
 jest.mock('@/utils/scan-sync', () => ({

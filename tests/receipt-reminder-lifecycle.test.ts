@@ -7,7 +7,7 @@ import {
   subscribeToVerifiedDeliveries,
 } from '@/utils/verify-reminder-presentation';
 import { subscribeToPermissionRequest } from '@/utils/permissions';
-import { listDrafts, readDraft, type ReceiptDraft } from '@/utils/receipt-inbox';
+import { listDrafts, readDraft, subscribeToInbox, type ReceiptDraft } from '@/utils/receipt-inbox';
 import { pushAvailable, registerPushToken } from '@/utils/scan-notifications';
 import { pendingScan } from '@/utils/scan-request';
 import { syncScans } from '@/utils/scan-sync';
@@ -22,7 +22,6 @@ import {
 import {
   getReminderPermissionSnapshot,
   openReminderSettings,
-  receiptLeftForLater,
   setActiveReceiptDraft,
   setScanWaitingScreen,
   startReceiptReminders,
@@ -368,7 +367,6 @@ test('push tokens register once per launch where push can arrive, after permissi
   await flush();
   expect(registerPushToken).toHaveBeenCalledTimes(2);
   resume('active');
-  await receiptLeftForLater();
   await flush();
   expect(registerPushToken).toHaveBeenCalledTimes(2);
   stop?.();
@@ -376,11 +374,15 @@ test('push tokens register once per launch where push can arrive, after permissi
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-test('leaving a receipt for later keeps its reminders in step and asks for nothing', async () => {
-  await receiptLeftForLater();
+test('a receipt saved or left for later keeps its reminders in step through the inbox, and asks for nothing', async () => {
+  const stop = startReceiptReminders(jest.fn());
+  await flush();
+  jest.mocked(syncReceiptReminders).mockClear();
+  const [inboxChanged] = jest.mocked(subscribeToInbox).mock.lastCall!;
+  inboxChanged();
   expect(syncReceiptReminders).toHaveBeenCalledTimes(1);
   expect(requestNotificationPermission).not.toHaveBeenCalled();
-  expect(getReceiptReminderPermission).not.toHaveBeenCalled();
+  stop?.();
 });
 
 test('notifications allowed at the first-launch prompt register the push token once, with no resume needed', async () => {
