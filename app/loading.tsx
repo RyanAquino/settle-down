@@ -675,7 +675,7 @@ const styles = StyleSheet.create({
   noticeText: { ...type.label, color: theme.inkMuted, textAlign: 'center' },
   offlineNote: {
     fontSize: 13,
-    color: theme.warn,
+    color: theme.warnText,
     fontWeight: '500',
     textAlign: 'center',
   },

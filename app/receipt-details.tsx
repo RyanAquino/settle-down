@@ -1553,7 +1553,7 @@ const styles = StyleSheet.create({
     minWidth: 56,
     textAlign: 'right',
   },
-  balanceWarning: { ...type.label, color: theme.warn, marginTop: 8 },
+  balanceWarning: { ...type.label, color: theme.warnText, marginTop: 8 },
   summaryActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
   summaryAction: {
     minHeight: 44,

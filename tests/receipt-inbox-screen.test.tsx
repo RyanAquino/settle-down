@@ -1,7 +1,7 @@
 import { act, render, screen, userEvent } from '@testing-library/react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { pendingScan } from '@/utils/scan-request';
-import { Alert } from 'react-native';
+import { Alert, StyleSheet, type TextStyle } from 'react-native';
 import ReceiptInboxScreen from '@/app/inbox';
 import {
   listDrafts,
@@ -11,6 +11,8 @@ import {
   type ReceiptDraft,
 } from '@/utils/receipt-inbox';
 import { dismissScanNotifications } from '@/utils/scan-notifications';
+import { theme } from '@/utils/theme';
+import { contrast, smallTextContrast } from './support/contrast';
 
 import {
   getReminderPermissionSnapshot,
@@ -172,6 +174,14 @@ test('each receipt shows where its scan stands, and updates while the inbox is o
     'Ready, Dinner',
     'Needs review, Dinner',
   ]);
+
+  // Each status is 13 px text on the white card, so it needs 4.5:1 whatever its dot's color.
+  const statuses = ['Uploading', 'Reading', 'Couldn’t read', 'Try again', 'Ready', 'Needs review'];
+  const hardToRead = statuses.filter((label) => {
+    const { color } = StyleSheet.flatten(screen.getAllByText(label)[0].props.style) as TextStyle;
+    return contrast(String(color), theme.surface) < smallTextContrast;
+  });
+  expect(hardToRead).toEqual([]);
 
   jest.mocked(listDrafts).mockReturnValue([{ ...photo, scan: scan('processing') }]);
   await act(() => jest.mocked(subscribeToInbox).mock.lastCall?.[0]());

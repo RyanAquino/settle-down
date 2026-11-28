@@ -75,6 +75,7 @@ The installation ID (`utils/installation.ts`) is a UUID stored once in the docum
 ### UI conventions
 
 - Design tokens (`theme`, `shadow`, `type`, `motion`) and the per-user color helpers are in `utils/theme.ts`. Use `buildUserColorMap` (colors assigned by index, so they're always distinct) for a known member list.
+  `theme.success` and `theme.warn` are for dots, fills and borders; small text uses `theme.successText` and `theme.warnText`, which keep the 4.5:1 WCAG AA contrast on every surface (`tests/theme.test.ts`).
 - Use the built-in RN `Animated` API with `useNativeDriver`. Reanimated is installed but no Babel plugin or worklets are configured, so don't write Reanimated code. Reuse `Entrance` (staggered fade-and-lift) and `PressableScale` (press spring plus haptics) from `components/motion.tsx`.
 - Animated values are created with `useState(() => new Animated.Value(...))` rather than `useRef`, because the React Compiler is enabled (`experiments.reactCompiler`) and the lint rules for it apply. Existing `eslint-disable` comments for `react-hooks/*` each have a justification comment next to them; follow that pattern.
 - Imports use the `@/` alias for the repo root.

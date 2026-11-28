@@ -27,24 +27,28 @@ import { prepareScan } from '@/utils/scan-request';
 import { theme, type } from '@/utils/theme';
 
 // Where each receipt stands. The dot breathes while the backend still has work to do.
-const statuses: Record<DraftStatus, { label: string; color: string; busy?: boolean }> = {
+// The label uses a text shade where the dot's color is too light for small text.
+const statuses: Record<
+  DraftStatus,
+  { label: string; color: string; textColor?: string; busy?: boolean }
+> = {
   uploading: { label: 'Uploading', color: theme.inkMuted, busy: true },
   reading: { label: 'Reading', color: theme.accent, busy: true },
-  ready: { label: 'Ready', color: theme.success },
-  needs_review: { label: 'Needs review', color: theme.warn },
+  ready: { label: 'Ready', color: theme.success, textColor: theme.successText },
+  needs_review: { label: 'Needs review', color: theme.warn, textColor: theme.warnText },
   unreadable: { label: 'Couldn’t read', color: theme.danger },
   failed: { label: 'Try again', color: theme.danger },
 };
 
 function DraftStatusLabel({ status }: { status: DraftStatus }) {
-  const { label, color, busy = false } = statuses[status];
+  const { label, color, textColor = color, busy = false } = statuses[status];
   const pulse = useBreathing(busy, 1.6);
   return (
     <View style={styles.status}>
       <Animated.View
         style={[styles.statusDot, { backgroundColor: color, transform: [{ scale: pulse }] }]}
       />
-      <Text style={[styles.statusText, { color }]}>{label}</Text>
+      <Text style={[styles.statusText, { color: textColor }]}>{label}</Text>
     </View>
   );
 }
