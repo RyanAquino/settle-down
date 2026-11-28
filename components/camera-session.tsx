@@ -161,7 +161,7 @@ export function CameraSession({
             }}
           />
         )}
-        <View pointerEvents="none" style={[styles.topHint, { top: insets.top + 12 }]}>
+        <View pointerEvents="none" style={[styles.topHint, { top: insets.top + 10 }]}>
           <Text style={styles.topHintText}>Point at a receipt</Text>
         </View>
         {cameraError && (
@@ -233,6 +233,7 @@ export function CameraSession({
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#000' },
   preview: { flex: 1, overflow: 'hidden', ...Platform.select({ web: { touchAction: 'none' } }) },
+  // Level with the home screen's Inbox pill and a retake's Close, which share its height.
   topHint: {
     position: 'absolute',
     alignSelf: 'center',
