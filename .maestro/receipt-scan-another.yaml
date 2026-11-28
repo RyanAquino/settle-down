@@ -1,6 +1,11 @@
 appId: com.ryan.aquino.settledown
 name: Scan another receipt while the first is still being read
-# Preset: scan-slow. The scan stays processing until 15 s after the upload, then ends ready.
+# Preset: scan-slow. The scan reads until 15 s after the upload, then ends ready.
+# Scan another brings the camera back while the scan goes on, and its result then
+# waits in the inbox. Maestro can wait about 7 s after each tap for an animated
+# screen to settle, so the inbox may already show the result when it opens: the
+# flow waits for it there rather than asserting the brief Reading label, which the
+# inbox screen's Jest test covers.
 ---
 - launchApp:
     permissions:
@@ -22,10 +27,10 @@ name: Scan another receipt while the first is still being read
     id: scan-another-receipt
 - assertVisible:
     id: capture-receipt
+- assertNotVisible: Reading receipt
+- takeScreenshot: camera-after-scan-another
 - tapOn:
     id: receipt-inbox
-- assertVisible: Reading, Receipt photo
-- takeScreenshot: reading-in-inbox
 - extendedWaitUntil:
     visible: Ready, CI Receipt Shop
     timeout: 30000
