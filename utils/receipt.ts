@@ -212,8 +212,12 @@ export const currencySymbol = (currency: string | null) =>
 
 // An amount as its input field shows it: whole amounts bare, and others with every
 // decimal place of the currency, so 45.3 dollars reads 45.30 like the lines around it.
-export const amountInput = (amount: number, decimalPlaces: number) =>
-  Number.isInteger(amount) ? String(amount) : amount.toFixed(decimalPlaces);
+// It never drops a digit the amount has, since the field holds what is split.
+export function amountInput(amount: number, decimalPlaces: number) {
+  if (Number.isInteger(amount)) return String(amount);
+  const padded = amount.toFixed(decimalPlaces);
+  return Number(padded) === amount ? padded : String(amount);
+}
 
 // The original name to show under a translated one, unless it only repeats it.
 export function secondaryName(primary: string, original: string): string | undefined {

@@ -240,6 +240,9 @@ test.each([
   [22.77, 2, '22.77'],
   [160, 0, '160'],
   [79, 2, '79'],
+  // Never fewer digits than the amount has.
+  [45.3, 0, '45.3'],
+  [1.125, 2, '1.125'],
 ])('the amount %d with %d decimal places reads %j in its field', (amount, places, shown) => {
   expect(amountInput(amount, places)).toBe(shown);
 });

@@ -277,3 +277,24 @@ test('an item cost with cents shows every decimal place in its field', async () 
   expect(screen.getByTestId('item-cost-1')).toHaveProp('value', '45.30');
   expect(screen.getByTestId('item-cost-2')).toHaveProp('value', '34.10');
 });
+
+test('an item cost keeps every decimal it has, whatever the group currency assumes', async () => {
+  // A result stored before backends reported decimal places, opened in a yen group.
+  const { decimal_places: _, ...stored } = lawson;
+  await openScanned(
+    {
+      ...stored,
+      receipt_items: [
+        { english_name: 'Tee', japanese_name: 'Tee', item_order: 1, cost: 45.3, quantity: 4 },
+        { english_name: 'Cap', japanese_name: 'Cap', item_order: 2, cost: 34, quantity: 1 },
+      ],
+      total_amount: 79.3,
+      tax_percentage: 0,
+      tax_lines: [],
+    },
+    [jp],
+  );
+  // The field holds what is split, so it never reads 45 for 45.3.
+  expect(screen.getByTestId('item-cost-1')).toHaveProp('value', '45.3');
+  expect(screen.getByTestId('item-cost-2')).toHaveProp('value', '34');
+});
