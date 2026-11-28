@@ -219,9 +219,10 @@ export function amountInput(amount: number, decimalPlaces: number) {
   return Number(padded) === amount ? padded : String(amount);
 }
 
-// The original name to show under a translated one, unless it only repeats it.
+// The original name to show under a translated one, unless it only repeats it, in
+// any case or width: Japanese receipts often print Latin names in full-width letters.
 export function secondaryName(primary: string, original: string): string | undefined {
-  const folded = (name: string) => name.trim().toLocaleLowerCase();
+  const folded = (name: string) => name.normalize('NFKC').trim().toLocaleLowerCase();
   return primary.trim() && original.trim() && folded(primary) !== folded(original)
     ? original
     : undefined;

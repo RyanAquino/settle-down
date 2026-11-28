@@ -172,6 +172,9 @@ test.each([
   ['Tea', 'お茶', 'お茶'],
   ['CI RECEIPT', 'CI RECEIPT', undefined],
   ["Men's Classic Tee", " men's classic tee ", undefined],
+  // Japanese receipts often print Latin names in full-width letters.
+  ['Juice', 'ＪＵＩＣＥ', undefined],
+  ['CI RECEIPT', 'ＣＩ　ＲＥＣＥＩＰＴ', undefined],
   ['Juice', '', undefined],
   ['', 'お茶', undefined],
 ])('the original name under %j is %j only when it adds something', (primary, original, shown) => {
