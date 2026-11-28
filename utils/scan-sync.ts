@@ -36,6 +36,8 @@ export type UploadOutcome = 'sent' | 'busy' | 'error' | 'gone';
 let pending: PassKind | null = null;
 let draining: Promise<void> | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
+// When the timer fires, while it is set.
+let timerDue = 0;
 let pollDelay = firstPoll;
 let blockedUntil = 0;
 let offline = false;
@@ -48,6 +50,11 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
 const blocked = () => Date.now() < blockedUntil;
 // Verification builds keep a simulated offline photo in the inbox until it is opened.
 const holdsOfflinePhotos = () => Constants.expoConfig?.extra?.verifyOfflineImport === true;
+
+function clearTimer() {
+  if (timer) clearTimeout(timer);
+  timer = null;
+}
 
 function write(draft: ReceiptDraft) {
   ownWrites++;
@@ -251,11 +258,12 @@ async function runPass(kind: PassKind) {
 }
 
 async function drain() {
-  if (timer) clearTimeout(timer);
-  timer = null;
   while (pending) {
     const kind = pending;
     pending = null;
+    // A full pass does all the timer would, and the next one is timed from its end.
+    // An uploads pass leaves the timer alone, so inbox changes never put off a check.
+    if (kind === 'full') clearTimer();
     try {
       await runPass(kind);
     } catch (error) {
@@ -274,14 +282,20 @@ function request(kind: PassKind) {
 
 // The next timed pass: soon while the server is reading a receipt, backing off
 // from 2 to 10 seconds, and never before a Retry-After the server asked for.
+// A timer already set stays unless the next pass is due sooner or it would fire
+// during a Retry-After, so a pass that checks no scans never puts off one that does.
 function schedule() {
-  if (timer) clearTimeout(timer);
-  timer = null;
-  if (draining || !foreground || offline || !apiBaseUrl) return;
+  // The pass running now schedules the next one when it ends.
+  if (draining) return;
+  if (!foreground || offline || !apiBaseUrl) {
+    clearTimer();
+    return;
+  }
   let drafts: ReceiptDraft[];
   try {
     drafts = listDrafts();
   } catch {
+    clearTimer();
     return;
   }
   const now = Date.now();
@@ -296,15 +310,19 @@ function schedule() {
       next = Math.min(next, now + pollDelay);
     }
   }
-  if (next === Infinity) return;
-  timer = setTimeout(
-    () => {
-      timer = null;
-      pollDelay = Math.min(pollDelay * 1.5, lastPoll);
-      void request('full');
-    },
-    Math.max(next, blockedUntil) - now,
-  );
+  if (next === Infinity) {
+    clearTimer();
+    return;
+  }
+  const due = Math.max(next, blockedUntil);
+  if (timer && timerDue <= due && timerDue >= blockedUntil) return;
+  clearTimer();
+  timerDue = due;
+  timer = setTimeout(() => {
+    timer = null;
+    pollDelay = Math.min(pollDelay * 1.5, lastPoll);
+    void request('full');
+  }, due - now);
 }
 
 // Checks every scan now and polls from 2 seconds again. Used when someone is
@@ -359,17 +377,15 @@ export function startScanSync() {
       void resume();
     } else if (state === 'background') {
       foreground = false;
-      if (timer) clearTimeout(timer);
-      timer = null;
+      clearTimer();
     }
   });
   // Only an explicit false is offline; an unknown connection is worth trying.
   const unsubscribeNetwork = NetInfo.addEventListener(({ isConnected }) => {
     const wasOffline = offline;
     offline = isConnected === false;
-    if (offline && timer) {
-      clearTimeout(timer);
-      timer = null;
+    if (offline) {
+      clearTimer();
     } else if (wasOffline && !offline) {
       void resume();
     }
@@ -377,8 +393,7 @@ export function startScanSync() {
   void resume();
   return () => {
     if (debounce) clearTimeout(debounce);
-    if (timer) clearTimeout(timer);
-    timer = null;
+    clearTimer();
     pending = null;
     pollDelay = firstPoll;
     blockedUntil = 0;

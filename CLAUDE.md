@@ -53,6 +53,7 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
 - `utils/scan-sync.ts` is a single-flight loop started by the root layout.
   It runs on launch, on return to the foreground, on a NetInfo reconnect and (debounced) on inbox changes, and polls from 2 to 10 seconds while a scan is queued or processing.
   It uploads drafts still `uploading`, checks queued and processing scans, saves results, and then deletes the server scan through the persisted list in `utils/scan-deletes.ts`.
+  An inbox change (every edit on the details screen saves the draft) runs a pass that only uploads, and it never puts off the timer of the next check.
   An upload a screen starts with `uploadScan` hands back to the loop's timer whatever it ends with, so a failed or refused upload is tried again after its backoff or `Retry-After`.
   A `404`, or a `410` for the draft's current scan, moves the photo to a new scan ID with the same `capturedAt`; a `503` or `429` pauses every request until its `Retry-After`.
 - `utils/scan-notifications.ts` parses `scan-result` pushes, registers the Expo push token and dismisses one receipt's delivered notifications.

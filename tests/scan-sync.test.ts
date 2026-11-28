@@ -517,6 +517,31 @@ test('a new photo is uploaded shortly after it reaches the inbox, and the loopâ€
   expect(requests()).toHaveLength(1);
 });
 
+test('edits to one receipt and new photos never put off the next check of another scan', async () => {
+  const edited = await createPhotoDraft(samplePhoto().uri);
+  const waiting = await createPhotoDraft(samplePhoto().uri);
+  await startWith();
+  finish(edited.scan!.id, 'ready');
+  await jest.advanceTimersByTimeAsync(2000);
+  expect(readDraft(edited.id)?.receipt).not.toBeNull();
+  // The next check is due 3 seconds after this one. Meanwhile someone assigns items
+  // on the receipt that is in, which saves it at every change, and adds a photo.
+  finish(waiting.scan!.id, 'ready');
+  saveDraft(readDraft(edited.id)!);
+  await jest.advanceTimersByTimeAsync(1500);
+  const added = await createPhotoDraft(samplePhoto().uri);
+  await jest.advanceTimersByTimeAsync(300);
+  expect(requests().at(-1)).toBe(`PUT ${added.scan!.id}`);
+  saveDraft(readDraft(edited.id)!);
+  await jest.advanceTimersByTimeAsync(1199);
+  expect(readDraft(waiting.id)?.receipt).toBeNull();
+  await jest.advanceTimersByTimeAsync(1);
+  expect(readDraft(waiting.id)?.receipt?.en_shop_name).toBe('Market');
+  expect(requests('GET').slice(-2).sort()).toEqual(
+    [`GET ${waiting.scan!.id}`, `GET ${added.scan!.id}`].sort(),
+  );
+});
+
 test('polling stops in the background and resumes in the foreground', async () => {
   const draft = await createPhotoDraft(samplePhoto().uri);
   await startWith();
