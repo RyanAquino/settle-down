@@ -8,7 +8,9 @@ import {
   createPhotoDraft,
   draftPhotoUri,
   listDrafts,
+  newDraftScan,
   readDraft,
+  removeDraft,
   saveDraft,
   type DraftScan,
 } from '@/utils/receipt-inbox';
@@ -58,8 +60,10 @@ jest.mock('expo-router', () => ({
     useEffect(effect, [effect]);
   },
   useLocalSearchParams: jest.fn(),
+  useNavigation: () => mockNavigation,
   router: { back: jest.fn(), canGoBack: () => true, replace: jest.fn(), dismissTo: jest.fn() },
 }));
+const mockNavigation = { dispatch: jest.fn(), getState: () => ({ key: 'stack' }) };
 jest.mock('@react-native-community/netinfo', () => ({
   __esModule: true,
   default: { fetch: jest.fn(), addEventListener: jest.fn() },
@@ -289,10 +293,28 @@ test.each(['error', 'busy'] as const)(
 );
 
 test('a photo discarded during its upload returns to the inbox', async () => {
-  uploadAnswers('queued', 'gone');
+  jest.mocked(uploadScan).mockImplementation((id) => {
+    removeDraft(id);
+    return Promise.resolve('gone');
+  });
   await render(<LoadingScreen />);
-  await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/inbox'));
+  const [id] = jest.mocked(uploadScan).mock.lastCall!;
+  await waitFor(() =>
+    expect(router.replace).toHaveBeenCalledWith({ pathname: '/inbox', params: { staleScan: id } }),
+  );
+  expect(router.replace).toHaveBeenCalledTimes(1);
   expect(alert).not.toHaveBeenCalled();
+});
+
+test('a photo given a new scan by another screen during its upload is followed', async () => {
+  jest.mocked(uploadScan).mockImplementation((id) => {
+    const draft = readDraft(id)!;
+    saveDraft({ ...draft, scan: { ...newDraftScan(draft.scan!.capturedAt), status: 'queued' } });
+    return Promise.resolve('gone');
+  });
+  await render(<LoadingScreen />);
+  expect(await screen.findByText('Reading receipt')).toBeOnTheScreen();
+  expect(router.replace).not.toHaveBeenCalled();
 });
 
 test.each([
@@ -438,6 +460,30 @@ test('a consumed request cannot be started again after remount', async () => {
   await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/inbox'));
   expect(uploadScan).toHaveBeenCalledTimes(1);
   expect(listDrafts()).toHaveLength(1);
+});
+
+test('a receipt discarded while its retaken photo is copying returns to the inbox', async () => {
+  uploadAnswers('unreadable');
+  const user = userEvent.setup();
+  await render(<LoadingScreen />);
+  await user.press(await screen.findByRole('button', { name: 'Retake photo' }));
+  const [draft] = listDrafts();
+  const retaken = new File(Paths.document, 'retake.jpg');
+  retaken.writeSync('second photo');
+  mockRetake.uri = retaken.uri;
+  jest.spyOn(File.prototype, 'copy').mockImplementationOnce(() => {
+    removeDraft(draft.id);
+    return Promise.resolve();
+  });
+  await user.press(screen.getByRole('button', { name: 'Take photo' }));
+  await waitFor(() =>
+    expect(router.replace).toHaveBeenCalledWith({
+      pathname: '/inbox',
+      params: { staleScan: draft.id },
+    }),
+  );
+  expect(listDrafts()).toEqual([]);
+  expect(uploadScan).toHaveBeenCalledTimes(1);
 });
 
 test('a retaken photo that cannot be saved keeps the original and says so', async () => {

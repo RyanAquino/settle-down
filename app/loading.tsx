@@ -1,5 +1,5 @@
 import { View, Text, StyleSheet, Image, Animated, Easing, Alert } from 'react-native';
-import { useLocalSearchParams, router, useFocusEffect } from 'expo-router';
+import { useLocalSearchParams, router, useFocusEffect, useNavigation } from 'expo-router';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import * as Haptics from 'expo-haptics';
 import Constants from 'expo-constants';
@@ -80,8 +80,12 @@ function ScanReceipt({ id }: { id: string }) {
   const [camera, setCamera] = useState(saved?.retake === true);
   const [leaving, setLeaving] = useState<Leaving | null>(null);
   const [focused, setFocused] = useState(false);
+  // The draft was submitted or discarded on another screen, so there is nothing left to wait on.
+  const [missing, setMissing] = useState(false);
+  const navigation = useNavigation();
   const importing = useRef<Promise<ReceiptDraft> | null>(null);
-  const opened = useRef(false);
+  // Set once this screen has moved on to the result or the inbox for good.
+  const exited = useRef(false);
   const mounted = useRef(true);
 
   useActiveReceiptDraft(draftId || undefined);
@@ -105,11 +109,32 @@ function ScanReceipt({ id }: { id: string }) {
   // Follow the draft as the background scan saves each answer into it.
   useEffect(() => {
     if (!draftId) return;
-    const unsubscribe = subscribeToInbox(() => setDraft(readDraft(draftId)));
+    const unsubscribe = subscribeToInbox(() => {
+      const next = readDraft(draftId);
+      if (next) setDraft(next);
+      else setMissing(true);
+    });
     return () => {
       unsubscribe();
     };
   }, [draftId]);
+
+  // Only another screen can submit or discard the draft. Covered by that screen, this one
+  // leaves the history, so going back skips it; on top, it explains in the inbox.
+  useEffect(() => {
+    if (!missing || leaving || exited.current) return;
+    exited.current = true;
+    if (focused) {
+      router.replace({ pathname: '/inbox', params: { staleScan: draftId } });
+    } else {
+      // The screen's own navigation adds it as the source, so this pops it, not the top screen.
+      navigation.dispatch({
+        type: 'POP',
+        payload: { count: 1 },
+        target: navigation.getState()?.key,
+      });
+    }
+  }, [missing, leaving, focused, draftId, navigation]);
 
   const scanId = draft?.scan?.id;
   useEffect(() => {
@@ -119,8 +144,8 @@ function ScanReceipt({ id }: { id: string }) {
   // The result is in and someone is still here, so open it as before.
   const hasReceipt = Boolean(draft?.receipt);
   useEffect(() => {
-    if (!focused || !hasReceipt || !draftId || opened.current) return;
-    opened.current = true;
+    if (!focused || !hasReceipt || !draftId || exited.current) return;
+    exited.current = true;
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     router.replace({
       pathname: '/receipt-details',
@@ -155,10 +180,12 @@ function ScanReceipt({ id }: { id: string }) {
       }
       const outcome = await uploadScan(target.id, 3);
       if (!mounted.current) return;
-      setDraft(readDraft(target.id));
+      // Gone: removed, or given a new scan by another screen, which this one then follows.
+      const next = readDraft(target.id);
+      if (next) setDraft(next);
+      else setMissing(true);
       setSending(false);
-      if (outcome === 'gone') router.replace('/inbox');
-      else if (outcome === 'busy' || outcome === 'error') await leave(false);
+      if (outcome === 'busy' || outcome === 'error') await leave(false);
     },
     [leave],
   );
@@ -243,7 +270,9 @@ function ScanReceipt({ id }: { id: string }) {
     }
     if (!mounted.current) return;
     if (!next) {
-      router.replace('/inbox');
+      // Submitted or discarded meanwhile, or its result came in; following the draft handles both.
+      setSending(false);
+      if (!readDraft(draft.id)) setMissing(true);
       return;
     }
     setDraft(next);
