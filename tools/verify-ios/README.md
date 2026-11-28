@@ -202,7 +202,7 @@ Every scan and push token request needs an `X-Installation-Id` UUID header, and 
 Scans belong to the installation that uploaded them, so another installation's scan answers 404.
 
 An accepted scan answers 202 and stays `queued` for 1 s, then `processing` until 4 s after the upload, then ends with its preset's outcome.
-The app polls 2 s after the upload, then 1.5 times longer each time up to 10 s, so under every other preset it picks up the outcome about 5 s after the 202 and the waiting screen usually lasts only that long.
+The app polls 2 s after the upload, then 1.5 times longer each time up to 10 s, so under every preset except `scan-slow` it picks up the outcome about 5 s after the 202 and the waiting screen usually lasts only that long.
 A tap that opens the waiting screen can take about 7 s while Maestro waits for its looping animation, so the screen is often gone before the next step runs.
 Any assertion or screenshot of **Reading receipt** or **Scan another** therefore needs `scan-slow`.
 `scan-slow` keeps a scan `processing` until 15 s after the upload, and the app picks up its result about 16 s after the upload, long enough to tap **Scan another** or open the inbox while it is still reading.
