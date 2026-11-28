@@ -1,8 +1,9 @@
 // components/motion.tsx — shared motion primitives
 // Built on React Native's native-driven Animated API (no Reanimated/worklets
-// dependency, so it runs without extra Babel config). Two pieces:
-//   <Entrance>      — a fade + lift reveal, staggerable via `delay`
-//   <PressableScale>— a tappable that springs inward and fires haptics
+// dependency, so it runs without extra Babel config). Three pieces:
+//   <Entrance>       - a fade + lift reveal, staggerable via `delay`
+//   useBreathing     - a slow pulse for a status dot that is still in progress
+//   <PressableScale> - a tappable that springs inward and fires haptics
 // Keeping motion in one place is what makes it feel cohesive instead of
 // scattered one-off animations.
 
@@ -47,6 +48,30 @@ export function Entrance({
       {children}
     </Animated.View>
   );
+}
+
+// --- useBreathing ----------------------------------------------------------
+// A slow scale pulse for a small dot that marks "this is still happening".
+// Returns a scale to apply while active; it rests at 1 otherwise.
+export function useBreathing(active: boolean, peak = 1.45) {
+  const [pulse] = useState(() => new Animated.Value(1));
+  useEffect(() => {
+    if (!active) {
+      pulse.setValue(1);
+      return;
+    }
+    const breathe = (toValue: number) =>
+      Animated.timing(pulse, {
+        toValue,
+        duration: 700,
+        easing: Easing.inOut((t) => Easing.ease(t)),
+        useNativeDriver: true,
+      });
+    const loop = Animated.loop(Animated.sequence([breathe(peak), breathe(1)]));
+    loop.start();
+    return () => loop.stop();
+  }, [active, peak, pulse]);
+  return pulse;
 }
 
 // --- PressableScale --------------------------------------------------------

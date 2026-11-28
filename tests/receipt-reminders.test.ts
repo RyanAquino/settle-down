@@ -5,10 +5,10 @@ import * as Notifications from 'expo-notifications';
 import { AppState, Platform } from 'react-native';
 import { createPhotoDraft, removeDraft, saveDraft } from '@/utils/receipt-inbox';
 import {
-  askForReceiptReminders,
   getReceiptReminderPermission,
   parseReceiptReminder,
   receiptReminderForPresentation,
+  requestNotificationPermission,
   scheduleVerificationReceiptReminder,
   syncReceiptReminders,
 } from '@/utils/receipt-reminders';
@@ -37,6 +37,8 @@ jest.mock('expo-notifications', () => ({
 }));
 
 const pending = new Map<string, Notifications.NotificationRequestInput>();
+// A new photo's draft is uploading until the backend accepts it.
+const uploadingBody = 'Your saved receipt will be scanned when you next open the app.';
 const savedAt = new Date(2026, 10, 30, 23, 15);
 const threeHours = 3 * 60 * 60 * 1000;
 const morningId = 'receipt-reminder:morning:2026-12-01';
@@ -102,7 +104,7 @@ test('Expo Go schedules three elapsed hours and one month-end calendar fallback'
     minute: 0,
     second: 0,
   });
-  expect(pending.get(elapsedId)?.content.body).toBe('Ready to scan your saved receipt?');
+  expect(pending.get(elapsedId)?.content.body).toBe(uploadingBody);
   await syncReceiptReminders();
   expect(Notifications.scheduleNotificationAsync).toHaveBeenCalledTimes(2);
 
@@ -134,6 +136,22 @@ test('the stale-tap fixture captures the saved receipt and waits for the Home sc
   const [request] = [...pending.values()];
   expect(parseReceiptReminder(request.content.data)?.draftIds).toEqual([draft.id]);
   expect(request.trigger).toMatchObject({ type: 'date', date: Date.now() + 2000 });
+});
+
+// A flow taps the test reminder in the inbox, then opens a receipt before it arrives.
+// Maestro waits for the inbox to settle after each tap, which takes up to 8 seconds
+// while a status dot pulses, so the reminder leaves 20.
+test('the test reminder arrives 20 seconds after the tap, so a flow can open a receipt first', async () => {
+  Constants.expoConfig = {
+    name: 'Settle Down',
+    slug: 'settle-down',
+    extra: { verifyReceiptReminders: true },
+  };
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  await scheduleVerificationReceiptReminder();
+  const [request] = [...pending.values()];
+  expect(parseReceiptReminder(request.content.data)?.draftIds).toEqual([draft.id]);
+  expect(request.trigger).toMatchObject({ type: 'date', date: Date.now() + 20_000 });
 });
 
 test('simulator inspection records when the actual elapsed request was submitted without moving its deadline', async () => {
@@ -191,7 +209,7 @@ test('an iOS native build uses the floating Gregorian calendar module for mornin
     morningId,
     '2026-12-01',
     'Receipt reminder',
-    'Ready to scan your saved receipt?',
+    uploadingBody,
     {
       morningDate: '2026-12-01',
       type: 'receipt-reminder',
@@ -299,15 +317,18 @@ test('morning groups refresh on edits and removal; foreground delivery skips onl
   expect([...pending.keys()]).toEqual(['unrelated']);
 });
 
-test('concurrent saves prompt once, and a dismissal remembered on disk sends subsequent saves to settings', async () => {
+test('the request prompts after the Android channel, and a dismissal remembered on disk is never asked again', async () => {
   Platform.OS = 'android';
   setPermission('denied'); // SDK 58 reports this on a fresh Android 13+ installation.
   expect(await getReceiptReminderPermission()).toBe('undetermined');
-  await Promise.all([askForReceiptReminders(), askForReceiptReminders()]);
-  expect(Notifications.setNotificationChannelAsync).toHaveBeenCalled();
+  await requestNotificationPermission();
+  // Android 13+ shows its prompt only once the app has a channel.
+  expect(
+    jest.mocked(Notifications.setNotificationChannelAsync).mock.invocationCallOrder[0],
+  ).toBeLessThan(jest.mocked(Notifications.requestPermissionsAsync).mock.invocationCallOrder[0]);
   expect(Notifications.requestPermissionsAsync).toHaveBeenCalledTimes(1);
   expect(await getReceiptReminderPermission()).toBe('denied');
-  await askForReceiptReminders();
+  await requestNotificationPermission();
   expect(Notifications.requestPermissionsAsync).toHaveBeenCalledTimes(1);
   setPermission('granted');
   expect(await getReceiptReminderPermission()).toBe('enabled');
@@ -339,3 +360,26 @@ test.each([
 ])('ignores an unrelated or malformed notification payload', (data) =>
   expect(parseReceiptReminder(data)).toBeNull(),
 );
+
+// A reminder fires hours later, from what the phone knew when it was scheduled.
+// Once a scan is with the backend, its result may already be in, or announced by push.
+test('a saved photo’s reminder says where its scan stands, never asking to scan a photo already sent', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const { scan, ...photoOnly } = draft;
+  const elapsed = () => pending.get('receipt-reminder:elapsed:' + draft.id)?.content.body;
+  const reading = 'Your saved receipt was sent for scanning. Check your inbox for the result.';
+  for (const [status, body] of [
+    ['uploading', uploadingBody],
+    ['queued', reading],
+    ['processing', reading],
+    ['unreadable', 'Couldn’t read your saved receipt. Retake the photo?'],
+    ['failed', 'Couldn’t finish scanning your saved receipt. Try again?'],
+    // Kept off the network until opened (verification builds), or saved before background scans.
+    [undefined, 'Ready to scan your saved receipt?'],
+  ] as const) {
+    saveDraft(status ? { ...draft, scan: { ...scan!, status } } : photoOnly);
+    await syncReceiptReminders();
+    expect(elapsed()).toBe(body);
+    expect(pending.get(morningId)?.content.body).toBe(body);
+  }
+});

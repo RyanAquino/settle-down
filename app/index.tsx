@@ -8,6 +8,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import CameraScreen from './camera';
 import { apiBaseUrl } from '@/utils/api';
+import { usePermissionRequestSettled } from '@/utils/permissions';
 import { createPhotoDraft } from '@/utils/receipt-inbox';
 import { Entrance, PressableScale } from '@/components/motion';
 
@@ -21,7 +22,8 @@ async function importVerificationPhoto(mode: 'offline' | 'interrupted') {
       const photoUri = result.assets[0].uri;
       if (mode === 'interrupted') {
         // Recreate the disk state immediately before a completed import is published.
-        const draft = await createPhotoDraft(photoUri);
+        // Like an offline import, it waits in the inbox until it is opened.
+        const draft = await createPhotoDraft(photoUri, { scan: false });
         new Directory(Paths.document, 'receipt-inbox', draft.id).rename('import-' + draft.id);
         router.push('/inbox');
         return;
@@ -50,6 +52,9 @@ export default function Index() {
   const insets = useSafeAreaInsets();
   const [isFocused, setIsFocused] = useState(true);
   const showDebugButton = process.env.EXPO_PUBLIC_SHOW_DEBUG_SKIP_BUTTON === 'true';
+  const settled = usePermissionRequestSettled();
+  // The top row of buttons: Inbox on the left, the debug button on the right.
+  const topRow = { top: insets.top + 10 };
 
   useFocusEffect(
     useCallback(() => {
@@ -60,10 +65,17 @@ export default function Index() {
     }, []),
   );
 
+  // The first launch's permission prompts cover this screen until they are answered.
+  // It shows behind them as it will be, with nothing that can be pressed or focused.
   return (
-    <View style={styles.container}>
+    <View
+      style={styles.container}
+      pointerEvents={settled ? 'auto' : 'none'}
+      accessibilityElementsHidden={!settled}
+      importantForAccessibility={settled ? 'auto' : 'no-hide-descendants'}
+    >
       {isFocused && <CameraScreen />}
-      <View style={[styles.inboxOverlay, { top: insets.top + 10 }]}>
+      <View style={[styles.inboxOverlay, topRow]}>
         <PressableScale
           style={styles.debugButton}
           haptic="light"
@@ -144,7 +156,7 @@ export default function Index() {
         </View>
       )}
       {showDebugButton && (
-        <Entrance delay={120} style={styles.debugOverlay}>
+        <Entrance delay={120} style={[styles.debugOverlay, topRow]}>
           <PressableScale
             style={styles.debugButton}
             haptic="light"
@@ -164,7 +176,7 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#000' },
   inboxOverlay: { position: 'absolute', left: 16 },
   verificationControls: { gap: 8, alignItems: 'flex-start' },
-  debugOverlay: { position: 'absolute', top: 60, right: 16, zIndex: 1000 },
+  debugOverlay: { position: 'absolute', right: 16, zIndex: 1000 },
   debugButton: {
     backgroundColor: 'rgba(255,255,255,0.92)',
     paddingHorizontal: 14,

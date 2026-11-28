@@ -5,11 +5,11 @@ import * as Notifications from 'expo-notifications';
 import { AndroidImportance, IosAuthorizationStatus } from 'expo-notifications';
 import { AppState, Platform } from 'react-native';
 import { z } from 'zod';
+import { easProjectId } from '@/utils/eas-project';
 import { listDrafts, readDraft, type ReceiptDraft } from '@/utils/receipt-inbox';
 import { nextMorningDate } from '@/utils/receipt-morning';
 
 const channelId = 'receipt-reminders';
-const easProject = z.object({ projectId: z.uuid() });
 const threeHours = 3 * 60 * 60 * 1000;
 const native = () => Platform.OS === 'ios' || Platform.OS === 'android';
 const promptMarker = () => new File(Paths.document, 'receipt-reminder-permission-requested');
@@ -47,27 +47,22 @@ export async function getReceiptReminderPermission(): Promise<
   return 'undetermined';
 }
 
-let prompt: Promise<void> | null = null;
-export function askForReceiptReminders(): Promise<void> {
-  if (!native()) return Promise.resolve();
-  if (!prompt) {
-    prompt = (async () => {
-      const permission = await getReceiptReminderPermission();
-      if (permission !== 'undetermined') {
-        if (permission === 'enabled' && !promptMarker().exists) promptMarker().writeSync('1');
-        return;
-      }
-      // Android 13+ needs a channel before the runtime permission dialog can appear.
-      await createChannel();
-      await Notifications.requestPermissionsAsync({
-        ios: { allowAlert: true, allowSound: true, allowBadge: false },
-      });
-      promptMarker().writeSync('1');
-    })().finally(() => {
-      prompt = null;
-    });
+// Shows the notification prompt if this install was never asked. Only the
+// first-launch request (utils/permissions.ts), which runs once per launch, calls
+// it; nothing else prompts.
+export async function requestNotificationPermission() {
+  if (!native()) return;
+  const permission = await getReceiptReminderPermission();
+  if (permission !== 'undetermined') {
+    if (permission === 'enabled' && !promptMarker().exists) promptMarker().writeSync('1');
+    return;
   }
-  return prompt;
+  // Android 13+ needs a channel before the runtime permission dialog can appear.
+  await createChannel();
+  await Notifications.requestPermissionsAsync({
+    ios: { allowAlert: true, allowSound: true, allowBadge: false },
+  });
+  promptMarker().writeSync('1');
 }
 
 const payload = z.object({ type: z.literal('receipt-reminder'), draftIds: z.string() });
@@ -85,14 +80,34 @@ export function parseReceiptReminder(data: unknown): { draftIds: string[] } | nu
   }
 }
 
+// A reminder is delivered hours after it is scheduled, from what the phone knew
+// then. A photo the backend has accepted may be finished, and announced by push,
+// by the time it shows, so its copy names no result.
+function photoReminder(scan: ReceiptDraft['scan']) {
+  switch (scan?.status) {
+    case 'uploading':
+      return 'Your saved receipt will be scanned when you next open the app.';
+    case 'queued':
+    case 'processing':
+      return 'Your saved receipt was sent for scanning. Check your inbox for the result.';
+    case 'unreadable':
+      return 'Couldn’t read your saved receipt. Retake the photo?';
+    case 'failed':
+      return 'Couldn’t finish scanning your saved receipt. Try again?';
+    case undefined:
+      // Kept off the network until it is opened, or saved before background scans.
+      return 'Ready to scan your saved receipt?';
+  }
+}
+
 function reminderContent(drafts: ReceiptDraft[], morningDate?: string, scheduledZone?: string) {
   let body: string;
   if (drafts.length > 1) {
     body = `${drafts.length} saved receipts are waiting in your inbox.`;
   } else {
-    const { receipt, edits } = drafts[0];
+    const { receipt, edits, scan } = drafts[0];
     if (!receipt) {
-      body = 'Ready to scan your saved receipt?';
+      body = photoReminder(scan);
     } else {
       const count = receipt.receipt_items.filter(
         (item) => !edits?.assignments[item.item_order],
@@ -136,8 +151,11 @@ export function presentReceiptReminder(content: Notifications.NotificationConten
 }
 
 // Exercise the normal device delivery and tap handler in PR simulator builds.
+// A tap leaves 20 seconds to open a receipt before the reminder arrives: Maestro
+// waits for the inbox to settle after each tap, which takes up to 8 seconds while
+// a status dot pulses.
 export async function scheduleVerificationReceiptReminder(
-  when: 'in-eight-seconds' | 'after-background' = 'in-eight-seconds',
+  when: 'in-twenty-seconds' | 'after-background' = 'in-twenty-seconds',
 ) {
   if (!native() || Constants.expoConfig?.extra?.verifyReceiptReminders !== true) return;
   const drafts = listDrafts();
@@ -159,7 +177,7 @@ export async function scheduleVerificationReceiptReminder(
     content,
     trigger: {
       type: Notifications.SchedulableTriggerInputTypes.DATE,
-      date: Date.now() + (when === 'after-background' ? 2000 : 8000),
+      date: Date.now() + (when === 'after-background' ? 2000 : 20_000),
       channelId,
     },
   });
@@ -259,12 +277,7 @@ async function reconcile() {
   // Expo Go shares a notification center between the personal and organization projects.
   const expoGo = isRunningInExpoGo();
   let prefix = 'receipt-reminder:';
-  if (expoGo) {
-    const projectId =
-      Constants.easConfig?.projectId ??
-      easProject.parse(Constants.expoConfig?.extra?.eas).projectId;
-    prefix += projectId + ':';
-  }
+  if (expoGo) prefix += easProjectId() + ':';
   const enabled = (await getReceiptReminderPermission()) === 'enabled';
   const pending = (await Notifications.getAllScheduledNotificationsAsync()).filter((request) =>
     request.identifier.startsWith(prefix),

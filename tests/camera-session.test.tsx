@@ -2,20 +2,27 @@ import { act, fireEvent, render, screen, userEvent } from '@testing-library/reac
 import type { CameraViewProps } from 'expo-camera';
 import { CameraSession } from '@/components/camera-session';
 
+const mockTakePicture = jest.fn();
 jest.mock('expo-camera', () => {
+  const { useImperativeHandle } = jest.requireActual<typeof import('react')>('react');
   const { View } = jest.requireActual<typeof import('react-native')>('react-native');
   return {
-    CameraView: (props: CameraViewProps) => <View {...props} testID="mock-camera" />,
+    CameraView: ({
+      ref,
+      ...props
+    }: CameraViewProps & { ref?: import('react').Ref<{ takePictureAsync: jest.Mock }> }) => {
+      useImperativeHandle(ref, () => ({ takePictureAsync: mockTakePicture }));
+      return <View {...props} testID="mock-camera" />;
+    },
   };
 });
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
-jest.mock('expo-router', () => ({ router: { push: jest.fn() } }));
 
 test('the flash button cycles through all three capture modes', async () => {
   const user = userEvent.setup();
-  await render(<CameraSession onPickFromLibrary={jest.fn()} />);
+  await render(<CameraSession onPickFromLibrary={jest.fn()} onCapture={jest.fn()} />);
   const camera = screen.getByTestId('mock-camera');
   expect(camera).toHaveProp('flash', 'off');
   for (const [current, next] of [
@@ -41,7 +48,7 @@ function pinchEvent(distance: number, timeStamp: number) {
 }
 
 test('the preview still zooms in and out with a pinch', async () => {
-  await render(<CameraSession onPickFromLibrary={jest.fn()} />);
+  await render(<CameraSession onPickFromLibrary={jest.fn()} onCapture={jest.fn()} />);
   expect(screen.getByText('Pinch to zoom')).toBeOnTheScreen();
   expect(screen.queryByRole('button', { name: /zoom/i })).toBeNull();
   const camera = screen.getByTestId('mock-camera');
@@ -60,4 +67,36 @@ test('the preview still zooms in and out with a pinch', async () => {
     preview.onResponderRelease(pinchEvent(50, 4));
   });
   expect(camera).toHaveProp('zoom', 0);
+});
+
+test('a capture hands the photo to the screen that opened the camera', async () => {
+  mockTakePicture.mockResolvedValue({ uri: 'file:///capture.jpg' });
+  const onCapture = jest.fn();
+  await render(<CameraSession onPickFromLibrary={jest.fn()} onCapture={onCapture} />);
+  await fireEvent(screen.getByTestId('mock-camera'), 'cameraReady');
+  await userEvent.setup().press(screen.getByRole('button', { name: 'Capture receipt' }));
+  expect(onCapture).toHaveBeenCalledWith('file:///capture.jpg');
+  expect(screen.getByRole('button', { name: 'Capture receipt' })).toBeDisabled();
+});
+
+test('without live, the same controls show with no camera and nothing to press or focus', async () => {
+  const onCapture = jest.fn();
+  const onPickFromLibrary = jest.fn();
+  await render(
+    <CameraSession live={false} onPickFromLibrary={onPickFromLibrary} onCapture={onCapture} />,
+  );
+  expect(screen.queryByTestId('mock-camera')).toBeNull();
+  // The layout is all there, so nothing moves once the camera comes in.
+  for (const label of ['Point at a receipt', 'Pinch to zoom', 'Library', 'Flash']) {
+    expect(screen.getByText(label, { includeHiddenElements: true })).toBeTruthy();
+  }
+  // Hidden from VoiceOver, and no button to find or press behind the prompts.
+  expect(screen.queryAllByRole('button')).toEqual([]);
+  const shutter = screen.getByTestId('capture-receipt', { includeHiddenElements: true });
+  expect(shutter).toBeDisabled();
+  const root = screen.getByTestId('camera-preview', { includeHiddenElements: true }).parent;
+  expect(root).toHaveProp('pointerEvents', 'none');
+  await fireEvent.press(screen.getByTestId('pick-receipt', { includeHiddenElements: true }));
+  expect(onPickFromLibrary).not.toHaveBeenCalled();
+  expect(onCapture).not.toHaveBeenCalled();
 });

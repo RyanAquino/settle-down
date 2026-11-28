@@ -38,6 +38,10 @@ export class File extends Entry {
   get extension() {
     return path.extname(this.path);
   }
+  // Like expo-file-system, 0 when the file does not exist.
+  get size() {
+    return this.exists ? fs.statSync(this.path).size : 0;
+  }
   async copy(destination: File) {
     await fs.promises.copyFile(this.path, destination.path);
   }

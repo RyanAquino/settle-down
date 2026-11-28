@@ -4,7 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Settle Down is an Expo SDK 58 / React Native app with Expo Router. It photographs a receipt, uploads it to a separate backend that parses the line items, lets the user assign each item to members of a Settle Up group (or mark it "shared"), then posts the split as a Settle Up transaction. The backend lives in another repo; this one is only the mobile client.
+Settle Down is an Expo SDK 58 / React Native app with Expo Router.
+It photographs a receipt, uploads it to a separate backend that parses the line items, lets the user assign each item to members of a Settle Up group (or mark it "shared"), then posts the split as a Settle Up transaction.
+The backend lives in another repo; this one is only the mobile client.
 
 ## Commands
 
@@ -18,38 +20,127 @@ npm run build:preview  # EAS internal-distribution build
 npm run update:preview # EAS OTA update to the preview channel (also :production variants)
 ```
 
-Run `npm run check` for formatting, typed lint, TypeScript, Jest/RNTL app tests, verification-tool tests, and Knip. Install tooling dependencies with `npm ci --prefix tools/verify-ios --ignore-scripts --omit=dev`. See `docs/ci.md` for native checks and CI activation. Tests live in `tests/`, outside Expo Router's `app/` directory. Receipt calculations, parsing, and API schemas live in `utils/receipt.ts`; retry logic is in `utils/retry.ts`. The removed `reset-project` script referenced a nonexistent file.
+Run `npm run check` for formatting, typed lint, TypeScript, Jest/RNTL app tests, verification-tool tests, and Knip.
+Install tooling dependencies with `npm ci --prefix tools/verify-ios --ignore-scripts --omit=dev`.
+See `docs/ci.md` for native checks and CI activation.
+Tests live in `tests/`, outside Expo Router's `app/` directory.
+Receipt calculations, parsing, and API schemas live in `utils/receipt.ts`; retry logic is in `utils/retry.ts`; background scans are in `utils/scan-*.ts`.
+The removed `reset-project` script referenced a nonexistent file.
 
 ## Architecture
 
-The app is a single stack of four routes in `app/`, with no tabs or global state. Data moves between screens only through route params, using `router.push` or `router.replace` with stringified values:
+The app is a single stack of routes in `app/`, with no tabs and no global screen state.
+Screens hand work to each other with `router.push` or `router.replace`; a receipt moves between them as a draft ID, never as a serialized receipt.
 
-- `index.tsx` mounts `camera.tsx` as a component (not a route) and only while the screen is focused, so the camera is released when you navigate away. `camera.tsx` pushes `/loading` with `photoUri` and, for library picks, `fromLibrary`.
-- `loading.tsx` checks connectivity with NetInfo. It treats only `isConnected === false` as offline; `null` counts as online on purpose. It then uploads with 3 attempts and exponential backoff. On success it `replace`s to `/receipt-details` with `data: JSON.stringify(apiResponse)`. It copies the photo to the Receipt Inbox before upload. If offline or the upload fails, it returns to the inbox, or shows an error on the camera screen if the draft could not be saved.
-- `receipt-details.tsx` is the large screen (~1100 lines). It parses `params.data`, or uses inline mock data when `useMockData=true`. It fetches groups, then the selected group's users, lets the user edit costs, tax and date, and POSTs `/api/v1/settle-up/transactions/`. It has its own `retryApiCall` helper.
+- `index.tsx` mounts `camera.tsx` as a component (not a route) and only while the screen is focused, so the camera is released when you navigate away.
+  Behind the first-launch permission prompts both show their controls idle, with no camera and nothing to press or focus, until the prompts are answered (`usePermissionRequestSettled`); answering them only brings the camera feed in.
+  A capture or library pick calls `prepareScan` (`utils/scan-request.ts`), which keeps the photo in memory and pushes `/loading` with an opaque `request` ID.
+- `loading.tsx` claims that request, copies the photo into a new Receipt Inbox draft with a fresh scan, and uploads it under the draft's scan ID.
+  It treats only `isConnected === false` as offline; `null` counts as online on purpose.
+  Offline, or when the upload fails, it returns to the inbox, where the photo uploads by itself later; if the draft could not be saved it shows an error on the camera screen instead.
+  After the backend accepts the photo (`202`) it shows "Reading receipt" with **Scan another**, its only action; push needs no opt-in.
+  It follows the draft as the sync loop saves answers into it, and `replace`s to `/receipt-details?draftId=` when the result arrives while it is focused.
+  An `unreadable` scan offers a retake in place (the same draft, a new scan ID); a `failed` one offers **Try again** (the same photo, a new scan ID).
+  Both also have a Back button, which leaves the photo in the inbox, and **Discard receipt**, which confirms with the inbox's alert (`utils/discard-draft.ts`).
+  The photo keeps one frame in every state, so only the text and actions below it change.
+  A notification tap can put another screen on top of it, and `router` acts on the top screen, so it never navigates while covered.
+  An upload that fails meanwhile is handled once it is back on top, unless the photo has gone up by then.
+  A draft submitted or discarded on another screen takes this one out of the history (a `POP` dispatched from its own navigation), or, while it is on top, replaces it with the inbox and its "already submitted or discarded" notice.
+- `inbox.tsx` lists drafts with their scan status (`draftStatus`) and refreshes on every inbox change.
+- `receipt-details.tsx` is the large screen (~1700 lines).
+  It opens a saved draft (`draftId`), or inline mock data when `useMockData=true`.
+  It fetches groups, then the selected group's users, lets the user edit costs, tax and date, and POSTs `/api/v1/settle-up/transactions/`.
+  It has its own `retryApiCall` helper.
 
-API calls are made with plain `fetch` in each screen; there is no shared API client. Every request reads `EXPO_PUBLIC_API_BASE_URL` and the optional `EXPO_PUBLIC_AUTH_TOKEN` (sent as a Bearer token) and sends an `ngrok-skip-browser-warning` header.
+### Background scans
+
+- `utils/receipt-inbox.ts` stores each draft's `scan` (`{id, capturedAt, status}`, status `uploading`, `queued`, `processing`, `unreadable` or `failed`).
+  A `ready` or `needs_review` result is saved as the draft's `receipt` and never appears as a status; the finished scan keeps its ID so its notification can still be dismissed.
+  Drafts saved before background scans have no `scan` and get one on their first sync.
+- `utils/scan-api.ts` is the client for `PUT`/`GET`/`DELETE /api/v1/receipts/scans/{scan_id}` and `PUT /api/v1/receipts/push-token`.
+  It never throws; each answer comes back as a kind (`scan`, `missing`, `deleted`, `conflict`, `too-large`, `busy` with its `Retry-After`, `error`).
+  An upload cannot resume, so its time limit grows with the photo's size (enough for about 0.5 Mbps, and at least a minute) instead of cutting a large photo off at the same point on every try.
+  Each upload also sends `captured_label`, the capture time as this phone's clock shows it ("12:13 AM" or "00:13"), which the backend uses in the push; it is kept to the one short line the backend accepts, since a refused upload would only be retried.
+  Hermes reads the clock from the locale alone, so `phoneClock()` (`utils/clock.ts`) adds the iPhone's 24-Hour Time switch, which iOS keeps in the global user defaults (`AppleICUForce24HourTime`, `AppleICUForce12HourTime`) and React Native's `Settings` reads.
+- `utils/scan-sync.ts` is a single-flight loop started by the root layout.
+  It runs on launch, on return to the foreground, on a NetInfo reconnect and (debounced) on inbox changes, and polls from 2 to 10 seconds while a scan is queued or processing.
+  It uploads drafts still `uploading`, checks queued and processing scans, saves results, and then deletes the server scan through the persisted list in `utils/scan-deletes.ts`.
+  An inbox change (every edit on the details screen saves the draft) runs a pass that only uploads, and it never puts off the timer of the next check.
+  An upload a screen starts with `uploadScan` hands back to the loop's timer whatever it ends with, so a failed or refused upload is tried again after its backoff or `Retry-After`.
+  A `404`, or a `410` for the draft's current scan, moves the photo to a new scan ID with the same `capturedAt`; a `503` or `429` pauses every request until its `Retry-After`.
+- `utils/scan-notifications.ts` parses `scan-result` pushes, registers the Expo push token and dismisses one receipt's delivered notifications.
+  Push is available only on iOS in Expo Go (`pushAvailable`); native builds set `enableRemoteNotifications: false` and have no FCM config.
+- `utils/receipt-reminder-lifecycle.ts` owns the notification handler for both reminders and scan results.
+  It hides a scan-result banner only while that receipt's loading screen is open, and routes taps from a cold start and a running app through one lookup.
+  It registers the push token whenever notifications are allowed, however they were allowed: after the first-launch request answers, or on return to the app from Settings.
+  That happens once per launch, and again after notifications are turned off and on.
+
+Every request builds its headers with `apiHeaders()` in `utils/api.ts`: the optional `EXPO_PUBLIC_AUTH_TOKEN` as a Bearer token, `ngrok-skip-browser-warning`, and `X-Installation-Id`.
+The installation ID (`utils/installation.ts`) is a UUID stored once in the document directory, and the backend files this phone's scans and push token under it.
 
 ### Non-obvious invariants
 
-- **Item cost is the line total.** `cost` from the API already includes quantity, so never multiply it by `quantity` when computing subtotals or splits.
-- **Discounts are allocated on the server.** From a backend that reports `reconciliation`, `cost` is each line's share after every discount, coupon, points and surcharge, and `list_price` is the printed price. While `reconciliation.status` is not `reconciled`, every `cost` is 0 so nothing can be split, and the details screen shows printed prices and the **Discounts & points** review. Corrections go to `POST /api/v1/receipts/allocations/` (`utils/receipt-recalculation.ts`) and the result is stored in the draft as `edits.allocation`, with `edits.adjustments` the corrected lines; sync stays blocked while they are out of step. Never compute deduction shares in the app: the rules live in the backend. A scan carrying `reconciliation` is never read a second time (`scanReconciledReceipt`).
-- **Per-item state is keyed by `item_order`, not array index.** This covers `userSelections`, `costInputs` and React keys. Items are sorted by `item_order` once on init.
-- **Amounts display in the selected group's currency.** `GET /groups/` returns each group's ISO `currency`, and `formatMoney` in `receipt-details.tsx` formats with `Intl` `symbol` style (`¥`, `NT$`, `HK$`). Whole amounts drop `.00`. Until a group is selected, amounts are plain numbers with no symbol. Don't hardcode a currency symbol.
-- **Multipart upload:** SDK 56+ replaced the global `fetch` with `expo/fetch`. Its FormData doesn't accept React Native's `{ uri, type, name }` objects, so append `new File(uri)` from `expo-file-system`. Never set `Content-Type` manually on multipart requests, because fetch has to add the boundary itself.
-- **`EXPO_PUBLIC_*` variables are inlined at bundle time.** `.env` is gitignored, so EAS cloud builds get these values from EAS environment variables. `loading.tsx` throws on purpose if the base URL is undefined.
+- **Permissions are asked once, on the first launch.**
+  `requestPermissionsOnce` (`utils/permissions.ts`), started by the root layout once navigation is ready, asks for the camera and then notifications, back to back, and only for what was never answered.
+  The notification half is `requestNotificationPermission` in `utils/receipt-reminders.ts`, which creates the Android channel first (Android 13+ needs it before its prompt) and writes the old `receipt-reminder-permission-requested` marker.
+  A `permissions-requested` file in the document directory records that both were answered, so it never runs again; an install from before it gets it once, and a launch killed with a prompt open asks again.
+  Nothing else may ask for a permission, and `tests/permissions.test.ts` fails on any other request call: the camera screen links to Settings, and **Pick from library** needs no permission.
+  In Maestro flows, `launchApp` sets the camera before the launch and the iOS driver answers the notification prompt from `permissions.all`; the home screen's controls can be found and pressed only once both are answered.
+
+- **Item cost is the line total.**
+  `cost` from the API already includes quantity, so never multiply it by `quantity` when computing subtotals or splits.
+- **Discounts are allocated on the server.**
+  From a backend that reports `reconciliation`, `cost` is each line's share after every discount, coupon, points and surcharge, and `list_price` is the printed price.
+  While `reconciliation.status` is not `reconciled`, every `cost` is 0 so nothing can be split, and the details screen shows printed prices and the **Discounts & points** review.
+  Corrections go to `POST /api/v1/receipts/allocations/` (`utils/receipt-recalculation.ts`) and the result is stored in the draft as `edits.allocation`, with `edits.adjustments` the corrected lines; sync stays blocked while they are out of step.
+  Never compute deduction shares in the app: the rules live in the backend.
+- **A scan answer never outlives its draft.**
+  Every saved server answer re-reads the draft in the same synchronous step and applies only while the draft still waits on that scan ID, so a late answer cannot bring back a discarded or submitted draft or overwrite a retake.
+  `saveDraft` throws for a removed draft for the same reason.
+- **A retake or a retry is a new scan ID.**
+  Scans are immutable on the server; reusing an ID for different bytes is a `409`.
+  `removeDraft`, retakes and retries queue a delete for the scan they leave behind, and retakes and retries also dismiss its delivered push, which a tap would otherwise report as submitted or discarded.
+- **Per-item state is keyed by `item_order`, not array index.**
+  This covers `userSelections`, `costInputs` and React keys.
+  Items are sorted by `item_order` once on init.
+- **Amounts display in the selected group's currency.**
+  `GET /groups/` returns each group's ISO `currency`, and `formatMoney` in `receipt-details.tsx` formats with `Intl` `symbol` style (`¥`, `NT$`, `HK$`).
+  Whole amounts drop `.00`.
+  Until a group is selected, amounts are plain numbers with no symbol.
+  Don't hardcode a currency symbol.
+  A scan from a backend that reads it carries the receipt's own ISO `currency`: a new receipt starts in the first group with that currency, and the details screen warns under GROUP when the chosen group's differs, because Settle Up records the group's currency and nothing converts.
+- **Multipart upload:** SDK 56+ replaced the global `fetch` with `expo/fetch`.
+  Its FormData doesn't accept React Native's `{ uri, type, name }` objects, so append `new File(uri)` from `expo-file-system`.
+  Never set `Content-Type` manually on multipart requests, because fetch has to add the boundary itself.
+- **`EXPO_PUBLIC_*` variables are inlined at bundle time.**
+  `.env` is gitignored, so EAS cloud builds get these values from EAS environment variables.
+  A build without a base URL keeps photos in the inbox and the details screen local.
+- **Verification builds hold offline photos.**
+  With `extra.verifyOfflineImport`, simulated offline imports are saved without a scan and the sync loop leaves them alone until they are opened, so Maestro flows see them stay in the inbox.
 - **Debug mock data:** setting `EXPO_PUBLIC_SHOW_DEBUG_SKIP_BUTTON=true` adds a "Skip to Receipt" button that opens the details screen with mock data, so you can work on that screen without a backend.
 
 ### UI conventions
 
-- Design tokens (`theme`, `shadow`, `type`, `motion`) and the per-user color helpers are in `utils/theme.ts`. Use `buildUserColorMap` (colors assigned by index, so they're always distinct) for a known member list.
-- Use the built-in RN `Animated` API with `useNativeDriver`. Reanimated is installed but no Babel plugin or worklets are configured, so don't write Reanimated code. Reuse `Entrance` (staggered fade-and-lift) and `PressableScale` (press spring plus haptics) from `components/motion.tsx`.
-- Animated values are created with `useState(() => new Animated.Value(...))` rather than `useRef`, because the React Compiler is enabled (`experiments.reactCompiler`) and the lint rules for it apply. Existing `eslint-disable` comments for `react-hooks/*` each have a justification comment next to them; follow that pattern.
+- Design tokens (`theme`, `shadow`, `type`, `motion`) and the per-user color helpers are in `utils/theme.ts`.
+  Use `buildUserColorMap` (colors assigned by index, so they're always distinct) for a known member list.
+  `theme.success` and `theme.warn` are for dots, fills and borders; small text uses `theme.successText` and `theme.warnText`, which keep the 4.5:1 WCAG AA contrast on every surface (`tests/theme.test.ts`).
+- Use the built-in RN `Animated` API with `useNativeDriver`.
+  Reanimated is installed but no Babel plugin or worklets are configured, so don't write Reanimated code.
+  Reuse `Entrance` (staggered fade-and-lift) and `PressableScale` (press spring plus haptics) from `components/motion.tsx`.
+- Animated values are created with `useState(() => new Animated.Value(...))` rather than `useRef`, because the React Compiler is enabled (`experiments.reactCompiler`) and the lint rules for it apply.
+  Existing `eslint-disable` comments for `react-hooks/*` each have a justification comment next to them; follow that pattern.
 - Imports use the `@/` alias for the repo root.
 
 ## Distribution notes
 
 - `runtimeVersion` uses the `appVersion` policy, so OTA updates only reach builds with the same `expo.version` in `app.json`.
-- Builds, updates and restores use `@org-ryan/settle-down`. Keep the owner, EAS project ID and update URL in `app.config.ts`. Configure EAS environment variables in the org project.
-- Run **Publish Expo Go previews** on `main` to publish or restore the org preview. Each GitHub prerelease records its org update group in `expo-groups.json`.
-- Expo Go QR links from `eas update` return a 403 for people who aren't members of the Expo project. To share, invite testers to the `org-ryan` org and use the org project's update, or share internal-distribution EAS builds. iOS builds need a paid Apple Developer account.
+- Builds, updates and restores use `@org-ryan/settle-down`.
+  Keep the owner, EAS project ID and update URL in `app.config.ts`.
+  Configure EAS environment variables in the org project.
+- Run **Publish Expo Go previews** on `main` to publish or restore the org preview.
+  Each GitHub prerelease records its org update group in `expo-groups.json`.
+- Restoring a preview from before background scans keeps working with the synchronous `/receipt-items/` route, but it hides drafts whose photo was retaken: a retake is saved as `photo-<scanId>.<ext>`, and older bundles accept only `photo.<ext>`.
+  Both snapshots name the retaken photo, so the draft stays on the device and comes back when a newer preview is published.
+- Expo Go QR links from `eas update` return a 403 for people who aren't members of the Expo project.
+  To share, invite testers to the `org-ryan` org and use the org project's update, or share internal-distribution EAS builds.
+  iOS builds need a paid Apple Developer account.

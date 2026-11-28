@@ -7,12 +7,16 @@ It's built with Expo (SDK 58), React Native and Expo Router, and runs on iOS and
 ## How it works
 
 ```
-Camera / Library  →  Loading (upload + OCR)  →  Receipt details  →  Settle Up
-   app/camera.tsx       app/loading.tsx         app/receipt-details.tsx
+Camera / Library  →  Loading (upload, then wait)  →  Receipt details  →  Settle Up
+   app/camera.tsx       app/loading.tsx               app/receipt-details.tsx
 ```
 
 1. **Capture** (`app/index.tsx`, `app/camera.tsx`): take a photo of the receipt or pick one from your photo library.
-2. **Read** (`app/loading.tsx`): the photo is uploaded to the backend, which extracts the shop name, date, items, tax and total. The upload makes up to 3 attempts with exponential backoff.
+2. **Read** (`app/loading.tsx`): the photo is saved to the inbox and uploaded to the backend, which reads the shop name, date, items, tax and total in the background.
+   The upload makes up to 3 attempts with exponential backoff.
+   Once the backend has accepted the photo, you can wait, lock your phone, or tap **Scan another**; the result opens by itself if you are still on the screen, and otherwise waits in the inbox.
+   A photo the backend couldn't read offers a retake, and a scan that couldn't finish offers **Try again**.
+   Both also offer **Discard receipt**, and Back leaves the photo in the inbox.
 3. **Assign** (`app/receipt-details.tsx`):
    - choose a Settle Up group and who paid
    - assign an item to one member, mark it **Shared** across the group, or use **Split…** to divide it among selected members equally or by quantity
@@ -23,13 +27,41 @@ Camera / Library  →  Loading (upload + OCR)  →  Receipt details  →  Settle
 
 ### Receipt inbox and offline behavior
 
-Open **Inbox** from the camera to pick up an unfinished receipt. Camera captures and library selections are copied to app storage before scanning. If you are offline or the upload fails, open the saved photo from the inbox when you are online.
+Open **Inbox** from the camera to pick up an unfinished receipt.
+Each receipt shows where its scan stands: Uploading (or Waiting to upload, after a failed upload or while offline), Reading, Ready, Needs review, Couldn’t read, or Couldn’t finish.
+Camera captures and library selections are copied to app storage before they are uploaded.
+If you are offline or the upload fails, the photo waits in the inbox and uploads by itself whenever the app is open and online.
+The app checks on receipts being read when it starts and when it comes back to the foreground, and saves each result into its receipt before the backend forgets it.
 
 Scanned drafts save edits, the selected group, payer, and item assignments on this device as you work. Tap **Save for later** to return to the inbox, or reopen the draft after leaving the app. A confirmed Settle Up submission or an explicit **Discard** removes the draft and its inbox photo.
 
+### Permissions
+
+The first time the app opens, it asks for the camera and then for notifications, back to back, so allowing them is a single step.
+An install from before this request is asked once too, and only for what it was never asked.
+Nothing else in the app asks for a permission.
+Without camera access, the camera screen links to Settings, and **Pick from library** still works, because the system photo picker needs no permission.
+Without notifications, receipts still pick up their scan results when the app opens, with no reminders or pushes.
+In Expo Go the permissions belong to Expo Go, so a device where Expo Go already has them sees no prompt.
+
+### Scan notifications
+
+In Expo Go on iOS, the backend sends a push when a scan finishes, with no opt-in.
+Whenever notifications are allowed, at the first-launch prompt or later in Settings, the app registers its push token with the backend, and it registers again on every launch.
+Tapping the push opens the receipt, the camera to retake an unreadable photo, or a new scan of one that failed.
+Native builds and Android pick results up when the app opens instead, because they cannot receive push.
+
 ### Receipt reminders in Expo Go
 
-Settle Down schedules local notifications in the SDK 58 Expo Go app. Allow notifications for Expo Go when you first leave a receipt for later. The three-hour reminder keeps its original deadline. Receipts due the next morning share a 9 AM reminder. If you change time zones while Expo Go is closed, the pending morning alert can still fire on the previous zone’s schedule. Reopening Settle Down before delivery updates it to the current zone.
+Settle Down schedules local notifications in the SDK 58 Expo Go app.
+Allow notifications for Expo Go when the app asks as it first opens, or later in Settings from the inbox’s **Turn on notifications**.
+The three-hour reminder keeps its original deadline.
+Receipts due the next morning share a 9 AM reminder.
+If you change time zones while Expo Go is closed, the pending morning alert can still fire on the previous zone’s schedule.
+Reopening Settle Down before delivery updates it to the current zone.
+
+A reminder for a single receipt says where its scan stands.
+It never asks you to scan a photo the backend already has, because that scan may have finished, and been announced by push, long before the reminder fires.
 
 On iOS, tapping a reminder while Expo Go is in the background returns to the saved receipt. If Expo Go was fully closed, the alert still appears. Tapping it can open Expo Go Home, where you can select Settle Down from **Recently Opened**.
 
@@ -46,9 +78,9 @@ On iOS, tapping a reminder while Expo Go is in the background returns to the sav
 
 ```
 app/
-  _layout.tsx          Root stack (no headers, slide transitions)
+  _layout.tsx          Root stack (no headers, slide transitions); asks for permissions on first launch
   index.tsx            Home: hosts the camera, plus an optional debug "Skip to Receipt" button
-  camera.tsx           Camera view, shutter, library picker, permission prompt
+  camera.tsx           Camera view, shutter, library picker, link to camera Settings
   inbox.tsx            Reopen and discard saved receipt drafts
   loading.tsx          Connectivity check, upload with retries, offline fallbacks
   receipt-details.tsx  Item editing, member assignment, Settle Up sync
@@ -56,20 +88,29 @@ components/
   motion.tsx           Entrance / PressableScale animation primitives
 utils/
   theme.ts             Colors, type scale, shadows, per-user color mapping
+  receipt-inbox.ts     Saved drafts, their photos and their background scans
+  scan-sync.ts         Uploads waiting photos and picks up finished scans
+  permissions.ts       The one-time camera and notification request on first launch
 ```
 
 ## Backend API
 
 The app needs a backend. It reads the backend's base URL from `EXPO_PUBLIC_API_BASE_URL` and calls these endpoints:
 
-| Method | Endpoint                              | Purpose                                                                   |
-| ------ | ------------------------------------- | ------------------------------------------------------------------------- |
-| `POST` | `/api/v1/receipts/receipt-items/`     | Upload a receipt image (multipart `file`) and get back the parsed receipt |
-| `GET`  | `/api/v1/settle-up/groups/`           | List Settle Up groups                                                     |
-| `GET`  | `/api/v1/settle-up/users/?group_id=…` | List the members of a group                                               |
-| `POST` | `/api/v1/settle-up/transactions/`     | Create the split transaction                                              |
+| Method   | Endpoint                              | Purpose                                                                                   |
+| -------- | ------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `PUT`    | `/api/v1/receipts/scans/{scan_id}`    | Upload a receipt photo (multipart `file` and `captured_at`) under a scan ID the app chose |
+| `GET`    | `/api/v1/receipts/scans/{scan_id}`    | Check a scan; once it is finished, the answer carries the parsed receipt                  |
+| `DELETE` | `/api/v1/receipts/scans/{scan_id}`    | Forget a scan whose result is saved, or whose receipt was submitted or discarded          |
+| `PUT`    | `/api/v1/receipts/push-token`         | Register this installation's Expo push token                                              |
+| `POST`   | `/api/v1/receipts/allocations/`       | Recalculate a receipt with the discount and points lines a person corrected               |
+| `GET`    | `/api/v1/settle-up/groups/`           | List Settle Up groups                                                                     |
+| `GET`    | `/api/v1/settle-up/users/?group_id=…` | List the members of a group                                                               |
+| `POST`   | `/api/v1/settle-up/transactions/`     | Create the split transaction                                                              |
 
-If `EXPO_PUBLIC_AUTH_TOKEN` is set, every request includes it as `Authorization: Bearer <token>`. Every request also sends `ngrok-skip-browser-warning`, so the backend can be exposed through an ngrok tunnel.
+Every request sends `ngrok-skip-browser-warning`, so the backend can be exposed through an ngrok tunnel.
+If `EXPO_PUBLIC_AUTH_TOKEN` is set, every request includes it as `Authorization: Bearer <token>`.
+Every request also sends `X-Installation-Id`, a random UUID made once per installation, which the backend uses as the owner of the scans and the push token.
 
 ## Getting started
 
@@ -157,6 +198,9 @@ For a new preview, the workflow publishes iOS and Android to the org's `preview`
 1. Open **Actions → Publish Expo Go previews → Run workflow** as the GitHub repository owner. Select the `main` branch.
 2. Leave **release_tag** empty to publish the current `main`. To restore an older preview, paste its full tag from [GitHub Releases](https://github.com/RyanAquino/settle-down/releases). A restore checks CI on the current tip of `main`, then republishes the saved `org-ryan` group to `preview`. This also works for older manifests that list both projects.
 3. Click **Run workflow**. A restored update serves clients on the release's original runtime.
+
+A preview from before background scans hides receipts whose photo was retaken in a newer one, because it cannot read their photo's file name.
+They stay on the device and reappear once a newer preview is published.
 
 The GitHub repository owner can publish and retry releases. If recording the GitHub prerelease fails after Expo accepts the update, choose **Re-run failed jobs**. The release job reuses the saved group.
 

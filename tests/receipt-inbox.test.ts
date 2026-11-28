@@ -3,11 +3,19 @@ import { randomUUID } from 'node:crypto';
 import {
   createPhotoDraft,
   draftPhotoUri,
+  draftStatus,
   listDrafts,
+  localTimestamp,
+  newDraftScan,
   readDraft,
   removeDraft,
+  replaceDraftPhoto,
   saveDraft,
+  subscribeToInbox,
+  type ReceiptDraft,
 } from '@/utils/receipt-inbox';
+import type { ReceiptAllocation } from '@/utils/receipt';
+import { pendingScanDeletes, queueScanDelete, settleScanDelete } from '@/utils/scan-deletes';
 import { Directory, File, Paths, samplePhoto, setupInboxFiles } from './support/inbox-files';
 
 jest.mock('expo-file-system', () =>
@@ -88,4 +96,197 @@ test('opening the inbox during an active import leaves its photo copy alone', as
   expect(listDrafts()).toEqual([]);
   const draft = await pending;
   expect(listDrafts()).toEqual([draft]);
+});
+
+const scannedReceipt = {
+  receipt_items: [],
+  en_shop_name: 'Market',
+  jp_shop_name: '',
+  tax_percentage: 0,
+  total_amount: 0,
+  receipt_date: new Date('2026-11-16T00:00:00Z'),
+};
+
+test('a new photo starts its scan with the capture time in the phone’s own offset', async () => {
+  jest.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(-540);
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  expect(draft.scan?.id).toMatch(/^[0-9a-f-]{36}$/);
+  expect(draft.scan?.capturedAt).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00$/);
+  expect(draft.scan?.status).toBe('uploading');
+  expect(readDraft(draft.id)).toEqual(draft);
+  const held = await createPhotoDraft(samplePhoto().uri, { scan: false });
+  expect(readDraft(held.id)?.scan).toBeUndefined();
+});
+
+test.each([
+  [-540, '2026-11-28T23:05:09+09:00'],
+  [0, '2026-11-28T14:05:09+00:00'],
+  [345, '2026-11-28T08:20:09-05:45'],
+])('local timestamps keep the UTC offset %i', (offset, expected) => {
+  jest.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(offset);
+  const utc = Date.UTC(2026, 10, 28, 14, 5, 9);
+  // Read the local fields the way the device would at that offset.
+  const shifted = new Date(utc - offset * 60_000);
+  for (const field of ['FullYear', 'Month', 'Date', 'Hours', 'Minutes', 'Seconds'] as const) {
+    jest.spyOn(Date.prototype, `get${field}`).mockImplementation(() => shifted[`getUTC${field}`]());
+  }
+  expect(localTimestamp(utc)).toBe(expected);
+});
+
+test('drafts saved before background scans still open', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const { scan, ...legacy } = draft;
+  expect(scan).toBeDefined();
+  new File(Paths.document, 'receipt-inbox', draft.id, 'draft.json').writeSync(
+    JSON.stringify({ ...legacy, receipt: { ...scannedReceipt, receipt_date: '2026-11-16' } }),
+  );
+  const reopened = readDraft(draft.id);
+  expect(reopened?.scan).toBeUndefined();
+  expect(reopened?.photoName).toBe('photo.jpg');
+  expect(reopened && draftStatus(reopened)).toBe('ready');
+});
+
+test('a retake replaces the photo and scan of the same draft and clears its old result', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const retaken = new File(Paths.document, 'retake.png');
+  retaken.writeSync('second photo');
+  const scan = newDraftScan('2026-11-28T14:05:09+09:00');
+
+  const next = await replaceDraftPhoto(draft.id, retaken.uri, scan);
+
+  expect(next).toEqual({ ...draft, photoName: `photo-${scan.id}.png`, scan });
+  expect(readDraft(draft.id)).toEqual(next);
+  expect(new File(draftPhotoUri(next!)).textSync()).toBe('second photo');
+  expect(new File(draftPhotoUri(draft)).exists).toBe(false);
+  expect(listDrafts()).toEqual([next]);
+});
+
+// Bundles from before background scans name the photo only `photo.<ext>`. A rollback
+// republishes one, and it must never list a draft whose photo is gone.
+const legacyPhotoName = /^photo\.[a-z0-9]{1,10}$/;
+
+test('a retaken draft stays hidden from an older bundle after a rollback, never shown without its photo', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const dir = new Directory(Paths.document, 'receipt-inbox', draft.id);
+  const snapshots = () =>
+    ['draft.json', 'previous.json']
+      .map((name) => new File(dir, name))
+      .filter((file) => file.exists)
+      .map((file) => JSON.parse(file.textSync()) as ReceiptDraft);
+  saveDraft({ ...draft, scan: { ...draft.scan!, status: 'unreadable' } });
+  // An older bundle still reads every snapshot of a draft that was never retaken.
+  expect(snapshots().map(({ photoName }) => legacyPhotoName.test(photoName))).toEqual([true, true]);
+
+  const next = await replaceDraftPhoto(
+    draft.id,
+    samplePhoto().uri,
+    newDraftScan(localTimestamp(0)),
+  );
+  const retaken = snapshots();
+  expect(retaken).toHaveLength(2);
+  for (const snapshot of retaken) {
+    expect(snapshot.photoName).toBe(next?.photoName);
+    expect(new File(dir, snapshot.photoName).exists).toBe(true);
+    // The older bundle rejects the new name, so it skips the draft until the app rolls forward.
+    expect(legacyPhotoName.test(snapshot.photoName)).toBe(false);
+  }
+  expect(readDraft(draft.id)).toEqual(next);
+});
+
+test('a retake never brings back a draft removed while its photo was copying', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const scan = newDraftScan('2026-11-28T14:05:09+09:00');
+  const copying = replaceDraftPhoto(draft.id, samplePhoto().uri, scan);
+  removeDraft(draft.id);
+  // The copy either fails with its folder gone or lands in the removed folder.
+  expect(await copying.catch(() => null)).toBeNull();
+  expect(await replaceDraftPhoto(draft.id, samplePhoto().uri, scan)).toBeNull();
+  expect(listDrafts()).toEqual([]);
+  expect(new Directory(Paths.document, 'receipt-inbox', draft.id).exists).toBe(false);
+});
+
+test('removing a draft asks the server to forget its scan', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const held = await createPhotoDraft(samplePhoto().uri, { scan: false });
+  removeDraft(held.id);
+  expect(pendingScanDeletes()).toEqual([]);
+  removeDraft(draft.id);
+  expect(pendingScanDeletes()).toEqual([draft.scan?.id]);
+});
+
+test('each draft reports where its scan stands', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const scan = draft.scan!;
+  const edits = {
+    costs: {},
+    tax: '0',
+    date: new Date().toISOString(),
+    group: null,
+    members: [],
+    payer: '',
+    assignments: {},
+  };
+  const review = { ...scannedReceipt, reconciliation: { status: 'needs_review', difference: 0 } };
+  const allocation: ReceiptAllocation = {
+    receipt_items: [],
+    adjustments: [],
+    reconciliation: { status: 'reconciled', difference: 0 },
+    tax_percentage: 0,
+    total_amount: 0,
+  };
+  const cases: [Partial<ReceiptDraft>, string][] = [
+    [{ scan: undefined }, 'uploading'],
+    [{ scan: { ...scan, status: 'uploading' } }, 'uploading'],
+    [{ scan: { ...scan, status: 'queued' } }, 'reading'],
+    [{ scan: { ...scan, status: 'processing' } }, 'reading'],
+    [{ scan: { ...scan, status: 'unreadable' } }, 'unreadable'],
+    [{ scan: { ...scan, status: 'failed' } }, 'failed'],
+    [{ receipt: scannedReceipt }, 'ready'],
+    [
+      { receipt: { ...review, reconciliation: { status: 'needs_review', difference: 0 } } },
+      'needs_review',
+    ],
+    [{ receipt: { ...review, reconciliation: { status: 'reconciled', difference: 0 } } }, 'ready'],
+    [
+      {
+        receipt: { ...review, reconciliation: { status: 'needs_review', difference: 0 } },
+        edits: { ...edits, adjustments: [], allocation },
+      },
+      'ready',
+    ],
+    [{ receipt: scannedReceipt, edits: { ...edits, adjustments: [] } }, 'needs_review'],
+  ];
+  for (const [change, status] of cases) {
+    expect([change, draftStatus({ ...draft, ...change })]).toEqual([change, status]);
+  }
+});
+
+test('pending scan deletes are kept once each, newest last, and survive a corrupt list', () => {
+  const [first, second] = [randomUUID(), randomUUID()];
+  queueScanDelete(first);
+  queueScanDelete(second);
+  queueScanDelete(first);
+  expect(pendingScanDeletes()).toEqual([second, first]);
+  settleScanDelete(second);
+  settleScanDelete(randomUUID());
+  expect(pendingScanDeletes()).toEqual([first]);
+  for (let index = 0; index < 120; index++) queueScanDelete(randomUUID());
+  expect(pendingScanDeletes()).toHaveLength(100);
+  expect(pendingScanDeletes()).not.toContain(first);
+  new File(Paths.document, 'scan-deletes.json').writeSync('not json');
+  expect(pendingScanDeletes()).toEqual([]);
+  expect(() => queueScanDelete('../outside')).toThrow();
+});
+
+test('removing a draft while the inbox listens and lists drafts still succeeds', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const seen: string[][] = [];
+  const unsubscribe = subscribeToInbox(() => seen.push(listDrafts().map(({ id }) => id)));
+  try {
+    expect(() => removeDraft(draft.id)).not.toThrow();
+  } finally {
+    unsubscribe();
+  }
+  expect(seen).toEqual([[]]);
+  expect(new Directory(Paths.document, 'receipt-inbox').list()).toEqual([]);
 });

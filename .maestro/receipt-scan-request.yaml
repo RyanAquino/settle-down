@@ -20,7 +20,9 @@ name: Recover an expired scan and scan explicitly selected photos
 - tapOn:
     id: PXGGridLayout-Info
     index: 0
-- assertVisible: CI Receipt Shop
+- extendedWaitUntil:
+    visible: CI Receipt Shop
+    timeout: 30000
 - takeScreenshot: selected-photo-scanned
 - launchApp:
     permissions:
@@ -35,7 +37,9 @@ name: Recover an expired scan and scan explicitly selected photos
 - tapOn:
     id: PXGGridLayout-Info
     index: 0
-- assertVisible: Scan receipt, Receipt photo
-- tapOn: Scan receipt, Receipt photo
-- assertVisible: CI Receipt Shop
+- assertVisible: Uploading, Receipt photo
+- tapOn: Uploading, Receipt photo
+- extendedWaitUntil:
+    visible: CI Receipt Shop
+    timeout: 30000
 - takeScreenshot: recovered-inbox-photo-scanned

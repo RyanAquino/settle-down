@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { apiHeaders } from '@/utils/api';
 import {
   allocationRequest,
   allocationSchema,
@@ -19,18 +20,11 @@ export async function recalculateReceipt(
   receipt: ReceiptData,
   adjustments: ReceiptAdjustment[],
 ): Promise<Recalculation> {
-  const headers: Record<string, string> = {
-    'ngrok-skip-browser-warning': 'true',
-    'Content-Type': 'application/json',
-  };
-  const authToken = process.env.EXPO_PUBLIC_AUTH_TOKEN;
-  if (authToken) headers.Authorization = `Bearer ${authToken}`;
-
   let response: Response;
   try {
     response = await fetch(`${apiBaseUrl}/api/v1/receipts/allocations/`, {
       method: 'POST',
-      headers,
+      headers: apiHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(allocationRequest(receipt, adjustments)),
     });
   } catch {

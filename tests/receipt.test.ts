@@ -1,9 +1,12 @@
 import {
+  amountInput,
   currencySymbol,
   formatMoney,
-  parseReceipt,
+  includedTax,
   parseReceiptAmount,
+  receiptSchema,
   receiptTotals,
+  secondaryName,
   splitReceipt,
   type ReceiptItem,
 } from '../utils/receipt';
@@ -84,22 +87,22 @@ const receipt = {
   receipt_date: '2026-11-16T00:00:00Z',
 };
 
-test('parses receipt data at the route boundary', () => {
-  const parsed = parseReceipt(JSON.stringify(receipt));
-  expect(parsed?.receipt_date).toEqual(new Date('2026-11-16T00:00:00Z'));
-  expect(parsed?.receipt_items).toEqual(items);
+test('parses receipt data from the scan response', () => {
+  const parsed = receiptSchema.parse(receipt);
+  expect(parsed.receipt_date).toEqual(new Date('2026-11-16T00:00:00Z'));
+  expect(parsed.receipt_items).toEqual(items);
 });
 
 test.each([
   undefined,
   ['{}'],
   'invalid',
-  'null',
-  '{}',
-  JSON.stringify({ ...receipt, receipt_date: 'bad' }),
-  JSON.stringify({ ...receipt, receipt_items: [{ cost: '240' }] }),
+  null,
+  {},
+  { ...receipt, receipt_date: 'bad' },
+  { ...receipt, receipt_items: [{ cost: '240' }] },
 ])('rejects invalid receipt data %s', (value) => {
-  expect(parseReceipt(value)).toBeNull();
+  expect(receiptSchema.safeParse(value).success).toBe(false);
 });
 
 test('a selected equal split uses group order to break ties and leaves legacy shared lines intact', () => {
@@ -163,4 +166,86 @@ test.each([
   ['1,50.00', NaN],
 ])('reads the entire decimal amount %j', (text, amount) => {
   expect(parseReceiptAmount(text)).toBe(amount);
+});
+
+test.each([
+  ['Tea', 'お茶', 'お茶'],
+  ['CI RECEIPT', 'CI RECEIPT', undefined],
+  ["Men's Classic Tee", " men's classic tee ", undefined],
+  // Japanese receipts often print Latin names in full-width letters.
+  ['Juice', 'ＪＵＩＣＥ', undefined],
+  ['CI RECEIPT', 'ＣＩ　ＲＥＣＥＩＰＴ', undefined],
+  ['Juice', '', undefined],
+  ['', 'お茶', undefined],
+])('the original name under %j is %j only when it adds something', (primary, original, shown) => {
+  expect(secondaryName(primary, original)).toBe(shown);
+});
+
+const lawson = receiptSchema.parse({
+  receipt_items: [],
+  en_shop_name: 'Lawson',
+  jp_shop_name: 'ローソン',
+  tax_percentage: 8,
+  total_amount: 620,
+  receipt_date: '2026-11-28T12:34:00+09:00',
+  decimal_places: 0,
+  tax_lines: [{ rate: 8, taxable_amount: 620, tax_amount: 45 }],
+});
+
+test('the tax inside a tax-included total is what the receipt printed, at the scanned rate', () => {
+  expect(includedTax(lawson, 8, 'JPY')).toBe(45);
+  // Several printed rates add up.
+  const mixed = {
+    ...lawson,
+    tax_lines: [
+      { rate: 8, taxable_amount: 324, tax_amount: 24 },
+      { rate: 10, taxable_amount: 296, tax_amount: 26 },
+      { rate: null, taxable_amount: null, tax_amount: null },
+    ],
+  };
+  expect(includedTax(mixed, 8, 'JPY')).toBe(50);
+});
+
+test('without printed tax, or at an edited rate, the included tax is what the rate implies', () => {
+  // 620 × 8 / 108 = 45.9, in whole yen.
+  expect(includedTax({ ...lawson, tax_lines: [] }, 8, 'JPY')).toBe(46);
+  expect(includedTax(lawson, 10, 'JPY')).toBe(56);
+  // Without the receipt's own decimals, the group currency's are used.
+  const cents = { ...lawson, total_amount: 10.8, tax_lines: undefined, decimal_places: undefined };
+  expect(includedTax(cents, 8, 'USD')).toBe(0.8);
+  expect(includedTax(cents, 8, null)).toBe(0.8);
+});
+
+test.each([
+  // A total in cents is not exact in binary: 4.06 × 100 is 405.99999999999994.
+  [4.06, 12, 0.44],
+  [18.9, 12, 2.03],
+  [39.62, 12, 4.25],
+])('%d at %d%% included holds its tax rounded to the closest cent, %d', (total, rate, tax) => {
+  const pesos = { ...lawson, total_amount: total, tax_lines: [], decimal_places: 2 };
+  expect(includedTax(pesos, rate, 'PHP')).toBe(tax);
+});
+
+test.each([0, -1, NaN])('no rate (%d) means no included tax', (rate) => {
+  expect(includedTax(lawson, rate, 'JPY')).toBeNull();
+  expect(includedTax({ ...lawson, total_amount: 0 }, 8, 'JPY')).toBeNull();
+});
+
+test('a scan says which currency it is printed in, when the backend could tell', () => {
+  const base = { ...lawson, receipt_date: '2026-11-28T12:34:00+09:00' };
+  expect(receiptSchema.parse({ ...base, currency: 'JPY' }).currency).toBe('JPY');
+  expect(receiptSchema.parse({ ...base, currency: null }).currency).toBeNull();
+  expect(receiptSchema.parse({ ...base, currency: undefined }).currency).toBeUndefined();
+});
+
+test.each([
+  [45.3, 2, '45.30'],
+  [22.77, 2, '22.77'],
+  [160, 0, '160'],
+  [79, 2, '79'],
+  // Never fewer digits than the amount has.
+  [45.3, 0, '45.3'],
+  [1.125, 2, '1.125'],
+])('the amount %d with %d decimal places reads %j in its field', (amount, places, shown) => {
+  expect(amountInput(amount, places)).toBe(shown);
 });

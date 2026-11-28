@@ -6,16 +6,24 @@ import {
   observeReminderPresentation,
   subscribeToVerifiedDeliveries,
 } from '@/utils/verify-reminder-presentation';
-import { draftPhotoUri, readDraft } from '@/utils/receipt-inbox';
+import { subscribeToPermissionRequest } from '@/utils/permissions';
+import { listDrafts, readDraft, subscribeToInbox, type ReceiptDraft } from '@/utils/receipt-inbox';
+import { pushAvailable, registerPushToken } from '@/utils/scan-notifications';
 import { pendingScan } from '@/utils/scan-request';
+import { syncScans } from '@/utils/scan-sync';
 import {
+  getReceiptReminderPermission,
   parseReceiptReminder,
   presentReceiptReminder,
   receiptReminderForPresentation,
+  requestNotificationPermission,
+  syncReceiptReminders,
 } from '@/utils/receipt-reminders';
 import {
+  getReminderPermissionSnapshot,
   openReminderSettings,
   setActiveReceiptDraft,
+  setScanWaitingScreen,
   startReceiptReminders,
 } from '@/utils/receipt-reminder-lifecycle';
 
@@ -32,10 +40,20 @@ jest.mock('expo-notifications', () => ({
 }));
 jest.mock('@/utils/receipt-inbox', () => ({
   readDraft: jest.fn(),
-  draftPhotoUri: jest.fn(),
+  listDrafts: jest.fn(() => []),
   subscribeToInbox: jest.fn(() => jest.fn()),
 }));
+jest.mock('@/utils/scan-sync', () => ({ syncScans: jest.fn().mockResolvedValue(undefined) }));
+jest.mock('@/utils/permissions', () => ({
+  subscribeToPermissionRequest: jest.fn(() => jest.fn()),
+}));
+jest.mock('@/utils/scan-notifications', () => ({
+  ...jest.requireActual<typeof import('@/utils/scan-notifications')>('@/utils/scan-notifications'),
+  pushAvailable: jest.fn(() => false),
+  registerPushToken: jest.fn(),
+}));
 jest.mock('@/utils/receipt-reminders', () => ({
+  requestNotificationPermission: jest.fn(async () => {}),
   getReceiptReminderPermission: jest.fn().mockResolvedValue('enabled'),
   syncReceiptReminders: jest.fn(async () => {}),
   parseReceiptReminder: jest.fn(),
@@ -118,7 +136,6 @@ test.each([
     .mockReturnValue({ id: 'a', receipt: scanned ? {} : null } as NonNullable<
       ReturnType<typeof readDraft>
     >);
-  jest.mocked(draftPhotoUri).mockReturnValue('file:///photo');
   getLast.mockReturnValue(response);
   const navigate = jest.fn<void, [Href]>();
   startReceiptReminders(navigate)?.();
@@ -130,13 +147,9 @@ test.each([
   } else {
     const [target] = navigate.mock.calls[0];
     if (typeof target === 'string') throw new Error('Expected a route with a scan ID');
-    const scanId = target.params?.scanId;
-    expect(target).toEqual({ pathname, params: { scanId } });
-    expect(pendingScan(String(scanId))).toEqual({
-      draftId: 'a',
-      photoUri: 'file:///photo',
-      reminder: 'morning-123',
-    });
+    const request = target.params?.request;
+    expect(target).toEqual({ pathname, params: { request } });
+    expect(pendingScan(String(request))).toEqual({ draftId: 'a', reminder: 'morning-123' });
   }
 });
 
@@ -223,4 +236,226 @@ test('simulator evidence records suppression and replacement only after native a
   } finally {
     unsubscribe();
   }
+});
+
+const scanId = '6f0a1c55-7b1e-4a6e-9d43-3d2c4e0d1f22';
+const otherScanId = '0d9e8f7a-2222-4b6e-9d43-3d2c4e0d1f22';
+const scanDraft = (scan: Partial<NonNullable<ReceiptDraft['scan']>>, receipt = false) =>
+  ({
+    id: 'draft-1',
+    receipt: receipt ? {} : null,
+    scan: { id: scanId, capturedAt: '2026-11-28T14:05:09+09:00', status: 'processing', ...scan },
+  }) as ReceiptDraft;
+const scanPush = (status: string, identifier = 'push-1') =>
+  ({
+    actionIdentifier: 'open',
+    notification: {
+      date: 456,
+      request: {
+        identifier,
+        trigger: { type: 'push' },
+        content: {
+          title: 'Receipt ready',
+          body: '',
+          data: { type: 'scan-result', scanId, status },
+        },
+      },
+    },
+  }) as unknown as Notifications.NotificationResponse;
+// The loading request a navigation carries, with its pending input.
+const loadingInput = (href: Href) => {
+  if (typeof href === 'string' || href.pathname !== '/loading') return href;
+  return pendingScan(String(href.params?.request));
+};
+
+test.each([
+  ['ready', { draftId: 'draft-1' }],
+  ['needs_review', { draftId: 'draft-1' }],
+  ['unreadable', { draftId: 'draft-1', retake: true }],
+  ['failed', { draftId: 'draft-1', retry: scanId }],
+] as const)(
+  'a %s push opens its receipt from a cold start and from a running app',
+  (status, input) => {
+    parse.mockReturnValue(null);
+    jest
+      .mocked(listDrafts)
+      .mockReturnValue([{ ...scanDraft({ id: otherScanId }), id: 'other' }, scanDraft({})]);
+    getLast.mockReturnValue(scanPush(status, 'cold'));
+    const navigate = jest.fn<void, [Href]>();
+    const stop = startReceiptReminders(navigate);
+    const listener = jest.mocked(Notifications.addNotificationResponseReceivedListener).mock
+      .lastCall![0];
+    listener(scanPush(status, 'cold'));
+    listener(scanPush(status, 'live'));
+    expect(navigate.mock.calls.map(([href]) => loadingInput(href))).toEqual([input, input]);
+    expect(Notifications.clearLastNotificationResponse).toHaveBeenCalledTimes(2);
+    stop?.();
+  },
+);
+
+test('a push for a receipt already scanned opens its details, and a stale one says so', () => {
+  parse.mockReturnValue(null);
+  jest.mocked(listDrafts).mockReturnValue([scanDraft({}, true)]);
+  getLast.mockReturnValue(scanPush('ready'));
+  const navigate = jest.fn();
+  startReceiptReminders(navigate)?.();
+  expect(navigate).toHaveBeenLastCalledWith({
+    pathname: '/receipt-details',
+    params: { draftId: 'draft-1' },
+  });
+
+  // Submitted, discarded, or retaken under a new scan since.
+  jest.mocked(listDrafts).mockReturnValue([scanDraft({ id: otherScanId })]);
+  getLast.mockReturnValue(scanPush('ready', 'later'));
+  startReceiptReminders(navigate)?.();
+  expect(navigate).toHaveBeenLastCalledWith({
+    pathname: '/inbox',
+    params: { staleScan: 'later-456' },
+  });
+});
+
+test('a scan result shows unless its receipt’s loading screen is open, and checks scans at once', async () => {
+  parse.mockReturnValue(null);
+  const previousState = AppState.currentState;
+  AppState.currentState = 'active';
+  const stop = startReceiptReminders(jest.fn());
+  const handle = jest.mocked(Notifications.setNotificationHandler).mock.lastCall![0]!
+    .handleNotification;
+  const push = scanPush('ready').notification;
+  try {
+    jest.mocked(readDraft).mockReturnValue(scanDraft({}));
+    expect((await handle(push)).shouldShowBanner).toBe(true);
+    expect(syncScans).toHaveBeenCalledTimes(1);
+
+    const leave = setScanWaitingScreen('draft-1');
+    const waiting = await handle(push);
+    expect(waiting).toMatchObject({ shouldShowBanner: false, shouldShowList: false });
+    // The open receipt was retaken, so this push is about a photo it no longer shows.
+    jest.mocked(readDraft).mockReturnValue(scanDraft({ id: otherScanId }));
+    expect((await handle(push)).shouldShowBanner).toBe(true);
+    jest.mocked(readDraft).mockReturnValue(scanDraft({}));
+    AppState.currentState = 'background';
+    expect((await handle(push)).shouldShowBanner).toBe(true);
+    AppState.currentState = 'active';
+    leave();
+    expect((await handle(push)).shouldShowBanner).toBe(true);
+    expect(syncScans).toHaveBeenCalledTimes(5);
+  } finally {
+    AppState.currentState = previousState;
+    stop?.();
+  }
+});
+
+test('push tokens register once per launch where push can arrive, after permission is granted', async () => {
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const listen = jest.spyOn(AppState, 'addEventListener');
+  jest.mocked(pushAvailable).mockReturnValue(false);
+  let stop = startReceiptReminders(jest.fn());
+  await flush();
+  expect(getReminderPermissionSnapshot()).toBe('enabled');
+  expect(registerPushToken).not.toHaveBeenCalled();
+  stop?.();
+
+  jest.mocked(pushAvailable).mockReturnValue(true);
+  jest.mocked(registerPushToken).mockResolvedValueOnce(false).mockResolvedValue(true);
+  stop = startReceiptReminders(jest.fn());
+  await flush();
+  expect(registerPushToken).toHaveBeenCalledTimes(1);
+  // A failed registration is tried again the next time the app comes forward.
+  const resume = listen.mock.lastCall![1];
+  resume('active');
+  await flush();
+  expect(registerPushToken).toHaveBeenCalledTimes(2);
+  resume('active');
+  await flush();
+  expect(registerPushToken).toHaveBeenCalledTimes(2);
+  stop?.();
+});
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+test('a receipt saved or left for later keeps its reminders in step through the inbox, and asks for nothing', async () => {
+  const stop = startReceiptReminders(jest.fn());
+  await flush();
+  jest.mocked(syncReceiptReminders).mockClear();
+  const [inboxChanged] = jest.mocked(subscribeToInbox).mock.lastCall!;
+  inboxChanged();
+  expect(syncReceiptReminders).toHaveBeenCalledTimes(1);
+  expect(requestNotificationPermission).not.toHaveBeenCalled();
+  stop?.();
+});
+
+test('notifications allowed at the first-launch prompt register the push token once, with no resume needed', async () => {
+  const listen = jest.spyOn(AppState, 'addEventListener');
+  jest.mocked(pushAvailable).mockReturnValue(true);
+  jest.mocked(registerPushToken).mockResolvedValue(true);
+  jest.mocked(getReceiptReminderPermission).mockResolvedValue('undetermined');
+  const stop = startReceiptReminders(jest.fn());
+  await flush();
+  expect(getReminderPermissionSnapshot()).toBe('undetermined');
+  expect(registerPushToken).not.toHaveBeenCalled();
+
+  jest.mocked(getReceiptReminderPermission).mockResolvedValue('enabled');
+  const [answered] = jest.mocked(subscribeToPermissionRequest).mock.lastCall!;
+  answered();
+  await flush();
+  expect(getReminderPermissionSnapshot()).toBe('enabled');
+  expect(registerPushToken).toHaveBeenCalledTimes(1);
+  // iOS also reports the app active again once the prompt closes.
+  listen.mock.lastCall![1]('active');
+  await flush();
+  expect(registerPushToken).toHaveBeenCalledTimes(1);
+
+  stop?.();
+  expect(jest.mocked(subscribeToPermissionRequest).mock.results.at(-1)?.value).toHaveBeenCalled();
+});
+
+test('notifications turned on in Settings register on return to the app, and again after being turned off and on', async () => {
+  const listen = jest.spyOn(AppState, 'addEventListener');
+  jest.mocked(pushAvailable).mockReturnValue(true);
+  jest.mocked(registerPushToken).mockResolvedValue(true);
+  jest.mocked(getReceiptReminderPermission).mockResolvedValue('denied');
+  const stop = startReceiptReminders(jest.fn());
+  await flush();
+  const resume = async (permission: 'enabled' | 'denied') => {
+    jest.mocked(getReceiptReminderPermission).mockResolvedValue(permission);
+    listen.mock.lastCall![1]('active');
+    await flush();
+  };
+  expect(registerPushToken).not.toHaveBeenCalled();
+  await resume('enabled');
+  expect(registerPushToken).toHaveBeenCalledTimes(1);
+  await resume('enabled');
+  expect(registerPushToken).toHaveBeenCalledTimes(1);
+  await resume('denied');
+  expect(registerPushToken).toHaveBeenCalledTimes(1);
+  await resume('enabled');
+  expect(registerPushToken).toHaveBeenCalledTimes(2);
+  stop?.();
+});
+
+test('a registration that finishes after notifications were turned off registers again once they are back on', async () => {
+  const listen = jest.spyOn(AppState, 'addEventListener');
+  jest.mocked(pushAvailable).mockReturnValue(true);
+  let finish!: (registered: boolean) => void;
+  jest
+    .mocked(registerPushToken)
+    .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+    .mockResolvedValue(true);
+  jest.mocked(getReceiptReminderPermission).mockResolvedValue('denied');
+  const stop = startReceiptReminders(jest.fn());
+  await flush();
+  const resume = async (permission: 'enabled' | 'denied') => {
+    jest.mocked(getReceiptReminderPermission).mockResolvedValue(permission);
+    listen.mock.lastCall![1]('active');
+    await flush();
+  };
+  await resume('enabled');
+  expect(registerPushToken).toHaveBeenCalledTimes(1);
+  await resume('denied');
+  finish(true);
+  await flush();
+  await resume('enabled');
+  expect(registerPushToken).toHaveBeenCalledTimes(2);
+  stop?.();
 });

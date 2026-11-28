@@ -21,9 +21,12 @@ export const theme = {
   accentBg: 'rgba(59,59,232,0.08)',
   accentInk: '#3B3BE8',
 
-  // semantic
+  // semantic: success and warn are for dots, fills and borders; small text uses the
+  // darker *Text shades, which keep 4.5:1 on every surface (danger already does)
   success: '#0E8A4F',
+  successText: '#0B7A45',
   warn: '#C8621B',
+  warnText: '#A8500F',
   danger: '#C82B2B',
 
   // radii

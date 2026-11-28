@@ -1,6 +1,4 @@
-import { prepareScan } from '@/utils/scan-request';
 import { CameraView } from 'expo-camera';
-import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -30,7 +28,18 @@ function pinchDistance(event: GestureResponderEvent) {
 
 // Mount a fresh session whenever the screen becomes active. This releases the
 // camera on both platforms and resets readiness and zoom when returning.
-export function CameraSession({ onPickFromLibrary }: { onPickFromLibrary: () => Promise<void> }) {
+// Without `live` it is the same screen with no camera behind it and nothing to
+// press: what shows behind the first launch's permission prompts, so answering
+// them only brings the camera feed in.
+export function CameraSession({
+  onPickFromLibrary,
+  onCapture,
+  live = true,
+}: {
+  onPickFromLibrary: () => Promise<void>;
+  onCapture: (photoUri: string) => void;
+  live?: boolean;
+}) {
   const cameraRef = useRef<CameraView>(null);
   const mounted = useRef(true);
   const ready = useRef(false);
@@ -99,8 +108,8 @@ export function CameraSession({ onPickFromLibrary }: { onPickFromLibrary: () => 
       });
       if (!mounted.current) return;
       if (!photo?.uri) throw new Error('Camera returned no photo');
-      // Keep capture locked until navigation unmounts this session.
-      router.push(prepareScan({ photoUri: photo.uri }));
+      // Keep capture locked until the photo's screen unmounts this session.
+      onCapture(photo.uri);
     } catch {
       if (!mounted.current) return;
       capturing.current = false;
@@ -112,40 +121,47 @@ export function CameraSession({ onPickFromLibrary }: { onPickFromLibrary: () => 
   const controlsDisabled = !isReady || isCapturing;
 
   return (
-    <View style={styles.container}>
+    <View
+      style={styles.container}
+      pointerEvents={live ? 'auto' : 'none'}
+      accessibilityElementsHidden={!live}
+      importantForAccessibility={live ? 'auto' : 'no-hide-descendants'}
+    >
       <StatusBar style="light" />
-      <View style={styles.preview} {...pinch.panHandlers} testID="camera-preview">
-        <CameraView
-          key={cameraKey}
-          ref={cameraRef}
-          style={StyleSheet.absoluteFill}
-          facing="back"
-          flash={flash}
-          mode="picture"
-          pictureSize="High"
-          videoQuality="4:3"
-          ratio="4:3"
-          // Expo's "off" means continuous autofocus; "on" focuses once and locks.
-          autofocus="off"
-          // Expo web drops a literal zero constraint. Epsilon rounds to the
-          // minimum hardware zoom while still sending the reset to the track.
-          zoom={Platform.OS === 'web' && zoom === 0 ? Number.EPSILON : zoom}
-          // Keep capture aligned with the portrait interface, matching main.
-          responsiveOrientationWhenOrientationLocked={false}
-          animateShutter={false}
-          onCameraReady={() => {
-            if (!mounted.current) return;
-            ready.current = true;
-            setIsReady(true);
-            setCameraError(false);
-          }}
-          onMountError={() => {
-            ready.current = false;
-            setIsReady(false);
-            setCameraError(true);
-          }}
-        />
-        <View pointerEvents="none" style={[styles.topHint, { top: insets.top + 12 }]}>
+      <View style={styles.preview} {...(live && pinch.panHandlers)} testID="camera-preview">
+        {live && (
+          <CameraView
+            key={cameraKey}
+            ref={cameraRef}
+            style={StyleSheet.absoluteFill}
+            facing="back"
+            flash={flash}
+            mode="picture"
+            pictureSize="High"
+            videoQuality="4:3"
+            ratio="4:3"
+            // Expo's "off" means continuous autofocus; "on" focuses once and locks.
+            autofocus="off"
+            // Expo web drops a literal zero constraint. Epsilon rounds to the
+            // minimum hardware zoom while still sending the reset to the track.
+            zoom={Platform.OS === 'web' && zoom === 0 ? Number.EPSILON : zoom}
+            // Keep capture aligned with the portrait interface, matching main.
+            responsiveOrientationWhenOrientationLocked={false}
+            animateShutter={false}
+            onCameraReady={() => {
+              if (!mounted.current) return;
+              ready.current = true;
+              setIsReady(true);
+              setCameraError(false);
+            }}
+            onMountError={() => {
+              ready.current = false;
+              setIsReady(false);
+              setCameraError(true);
+            }}
+          />
+        )}
+        <View pointerEvents="none" style={[styles.topHint, { top: insets.top + 10 }]}>
           <Text style={styles.topHintText}>Point at a receipt</Text>
         </View>
         {cameraError && (
@@ -217,6 +233,7 @@ export function CameraSession({ onPickFromLibrary }: { onPickFromLibrary: () => 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#000' },
   preview: { flex: 1, overflow: 'hidden', ...Platform.select({ web: { touchAction: 'none' } }) },
+  // Level with the home screen's Inbox pill and a retake's Close, which share its height.
   topHint: {
     position: 'absolute',
     alignSelf: 'center',

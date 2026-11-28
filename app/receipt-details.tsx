@@ -1,5 +1,5 @@
 import Constants from 'expo-constants';
-import { apiBaseUrl as configuredApiBaseUrl } from '@/utils/api';
+import { apiBaseUrl as configuredApiBaseUrl, apiHeaders } from '@/utils/api';
 import {
   View,
   Text,
@@ -31,16 +31,19 @@ import ReceiptAdjustments from '@/components/receipt-adjustments';
 import ReceiptSharePreview from '@/components/receipt-share-preview';
 
 import {
+  amountInput,
   applyAllocation,
   currencySymbol,
   formatMoney,
   groupsSchema,
+  includedTax,
+  moneyDigits,
   needsReview,
   usersSchema,
-  parseReceipt,
   parseReceiptAmount,
   printedPrice,
   receiptTotals,
+  secondaryName,
   splitReceipt,
   type ItemAssignment,
   type ReceiptAdjustment,
@@ -55,7 +58,7 @@ import {
   type ReceiptDraft,
   type ReceiptEdits,
 } from '@/utils/receipt-inbox';
-import { receiptLeftForLater } from '@/utils/receipt-reminder-lifecycle';
+import { dismissScanNotifications } from '@/utils/scan-notifications';
 import { useActiveReceiptDraft } from '@/utils/use-active-receipt-draft';
 import { retryApiCall } from '@/utils/retry';
 import { previewReceipt, reconcileReceipt } from '@/utils/receipt-preview';
@@ -113,9 +116,8 @@ export default function ReceiptDetailsScreen() {
   const draft = useMemo(() => (draftId ? readDraft(draftId) : null), [draftId]);
   const receipt = useMemo(() => {
     if (params.useMockData === 'true') return sampleReceipt();
-    if (draftId && !draft) return null;
-    return draft?.receipt ?? parseReceipt(params.data);
-  }, [draftId, draft, params.useMockData, params.data]);
+    return draft?.receipt ?? null;
+  }, [draft, params.useMockData]);
   useEffect(() => {
     if (reminder && draftId && !draft) {
       router.replace({ pathname: '/inbox', params: { missingReceipt: reminder } });
@@ -138,14 +140,10 @@ export default function ReceiptDetailsScreen() {
       </View>
     );
   }
-  const photoUri = draft
-    ? draftPhotoUri(draft)
-    : typeof params.photoUri === 'string'
-      ? params.photoUri
-      : '';
+  const photoUri = draft ? draftPhotoUri(draft) : '';
   return (
     <ReceiptEditor
-      key={draftId || String(params.data ?? 'sample')}
+      key={draftId || 'sample'}
       apiBaseUrl={
         Constants.expoConfig?.extra?.verifyMissingBackend === true &&
         params.verifyMissingBackend === 'true'
@@ -175,6 +173,11 @@ function ReceiptEditor({
 }) {
   useActiveReceiptDraft(draft?.id);
   const insets = useSafeAreaInsets();
+  // Opening a receipt clears its own scan-result notification, and no other.
+  const scanId = draft?.scan?.id;
+  useEffect(() => {
+    if (scanId) void dismissScanNotifications([scanId]);
+  }, [scanId]);
   // Hydrate before mounting the editor. The initial roster download must never reset
   // a saved payer or assignment while the receipt is reopening.
   const [edits, setEdits] = useState<ReceiptEdits>(
@@ -290,12 +293,9 @@ function ReceiptEditor({
       setIsLoadingUsers(true);
       setRosterVerified(false);
       try {
-        const authToken = process.env.EXPO_PUBLIC_AUTH_TOKEN;
-        const headers: Record<string, string> = { 'ngrok-skip-browser-warning': 'true' };
-        if (authToken) headers.Authorization = `Bearer ${authToken}`;
         const response = await retryApiCall(() =>
           fetch(`${apiBaseUrl}/api/v1/settle-up/users/?group_id=${encodeURIComponent(groupId)}`, {
-            headers,
+            headers: apiHeaders(),
           }),
         );
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -332,11 +332,8 @@ function ReceiptEditor({
       setGroupsError(null);
       setGroupsFetchAttempts((p) => (isAutoRetry ? p + 1 : 1));
       try {
-        const authToken = process.env.EXPO_PUBLIC_AUTH_TOKEN;
-        const headers: Record<string, string> = { 'ngrok-skip-browser-warning': 'true' };
-        if (authToken) headers.Authorization = `Bearer ${authToken}`;
         const response = await retryApiCall(() =>
-          fetch(`${apiBaseUrl}/api/v1/settle-up/groups/`, { headers }),
+          fetch(`${apiBaseUrl}/api/v1/settle-up/groups/`, { headers: apiHeaders() }),
         );
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const { items } = groupsSchema.parse(await response.json());
@@ -344,7 +341,10 @@ function ReceiptEditor({
         setGroups(items);
         setGroupsFetchAttempts(0);
         const saved = latest.current.group;
-        const group = saved ? (items.find((g) => g.id === saved.id) ?? saved) : items[0];
+        // A new receipt starts in a group that keeps its currency, when one does.
+        const group = saved
+          ? (items.find((g) => g.id === saved.id) ?? saved)
+          : (items.find((g) => receipt.currency && g.currency === receipt.currency) ?? items[0]);
         if (group) {
           changeEdits({ group });
           void fetchGroupUsers(group.id);
@@ -355,7 +355,7 @@ function ReceiptEditor({
         if (request === requests.current.groups) setIsLoadingGroups(false);
       }
     },
-    [apiBaseUrl, changeEdits, fetchGroupUsers],
+    [apiBaseUrl, changeEdits, fetchGroupUsers, receipt.currency],
   );
 
   useEffect(() => {
@@ -505,18 +505,11 @@ function ReceiptEditor({
         receipt_image_url: shopInfo.receipt_image_url,
       };
 
-      const authToken = process.env.EXPO_PUBLIC_AUTH_TOKEN;
-      const headers: { [key: string]: string } = {
-        'ngrok-skip-browser-warning': 'true',
-        'Content-Type': 'application/json',
-      };
-      if (authToken) headers.Authorization = `Bearer ${authToken}`;
-
       // The create endpoint has no idempotency key. A lost response may still have
       // created the transaction, so only send once per explicit submission.
       const response = await fetch(`${apiBaseUrl}/api/v1/settle-up/transactions/`, {
         method: 'POST',
-        headers,
+        headers: apiHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload),
       });
       if (response.status >= 500 || response.status === 408)
@@ -535,6 +528,7 @@ function ReceiptEditor({
         } catch {
           message += ' Couldn’t remove the local draft. Discard it from the inbox.';
         }
+        if (draft.scan) void dismissScanNotifications([draft.scan.id]);
       }
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       Alert.alert('Synced', message, [{ text: 'OK', onPress: () => router.back() }]);
@@ -558,7 +552,18 @@ function ReceiptEditor({
   const taxIncluded = balance?.taxAmount === 0 && editableTaxPercentage > 0;
   const receiptPhoto = photoUri || shopInfo.receipt_image_url;
   const currency = edits.group?.currency ?? null;
+  // What the prices already hold, shown instead of the 0 that is added on top.
+  const taxInside = taxIncluded ? includedTax(current, editableTaxPercentage, currency) : null;
+  // Settle Up records the group's currency and nothing converts, so say when they differ.
+  const otherCurrency =
+    receipt.currency && currency && receipt.currency !== currency ? receipt.currency : null;
+  const shopName = shopInfo.en_shop_name || shopInfo.jp_shop_name;
+  const shopOriginal = shopInfo.en_shop_name
+    ? secondaryName(shopInfo.en_shop_name, shopInfo.jp_shop_name)
+    : undefined;
   const priceSymbol = currencySymbol(currency);
+  // The receipt's own decimals, from backends that report them.
+  const places = receipt.decimal_places ?? moneyDigits(currency);
   const splitItem = editableItems.find((item) => item.item_order === splitItemOrder);
   const splitAssignment = splitItem ? userSelections[splitItem.item_order] : undefined;
   const assignedCount = Object.keys(userSelections).length;
@@ -603,10 +608,8 @@ function ReceiptEditor({
               <PressableScale
                 disabled={isSyncing}
                 onPress={() => {
-                  if (changeEdits({})) {
-                    router.dismissTo('/inbox');
-                    void receiptLeftForLater();
-                  }
+                  // Saving the draft reschedules its reminders through the inbox.
+                  if (changeEdits({})) router.dismissTo('/inbox');
                 }}
               >
                 <Text style={styles.summaryActionText}>Save for later</Text>
@@ -617,11 +620,9 @@ function ReceiptEditor({
           </View>
 
           <Text style={styles.shopName} numberOfLines={2}>
-            {shopInfo.en_shop_name || shopInfo.jp_shop_name || 'Untitled shop'}
+            {shopName || 'Untitled shop'}
           </Text>
-          {shopInfo.en_shop_name && shopInfo.jp_shop_name ? (
-            <Text style={styles.shopNameJP}>{shopInfo.jp_shop_name}</Text>
-          ) : null}
+          {shopOriginal ? <Text style={styles.shopNameJP}>{shopOriginal}</Text> : null}
 
           <PressableScale
             testID="receipt-date"
@@ -644,38 +645,46 @@ function ReceiptEditor({
 
         {/* Group — compact single-line pill card */}
         <Entrance delay={70} style={styles.groupCard}>
-          <Text style={styles.eyebrow}>GROUP</Text>
-          {!apiBaseUrl && (
-            <Text style={styles.retryBtnText}>This build is missing its backend URL.</Text>
-          )}
-          {groupsError && (
-            <PressableScale
-              style={styles.retryBtn}
-              haptic="light"
-              onPress={() => {
-                void fetchSettleUpGroups(false);
-              }}
-            >
-              <Text style={styles.retryBtnText}>{groupsError} Retry</Text>
-            </PressableScale>
-          )}
-          {isLoadingGroups && !edits.group ? (
-            <ActivityIndicator size="small" color={theme.ink} />
-          ) : (
-            <PressableScale
-              style={styles.groupValue}
-              testID="receipt-group"
-              scaleTo={0.97}
-              onPress={showGroupPicker}
-              disabled={groups.length === 0}
-            >
-              <Text
-                style={[styles.groupValueText, groups.length === 0 && styles.fieldValueTextDim]}
+          <View style={styles.groupRow}>
+            <Text style={styles.eyebrow}>GROUP</Text>
+            {!apiBaseUrl && (
+              <Text style={styles.retryBtnText}>This build is missing its backend URL.</Text>
+            )}
+            {groupsError && (
+              <PressableScale
+                style={styles.retryBtn}
+                haptic="light"
+                onPress={() => {
+                  void fetchSettleUpGroups(false);
+                }}
               >
-                {edits.group ? getSelectedGroupName() : 'No groups'}
-              </Text>
-              {groups.length > 0 && <Text style={styles.chev}>↓</Text>}
-            </PressableScale>
+                <Text style={styles.retryBtnText}>{groupsError} Retry</Text>
+              </PressableScale>
+            )}
+            {isLoadingGroups && !edits.group ? (
+              <ActivityIndicator size="small" color={theme.ink} />
+            ) : (
+              <PressableScale
+                style={styles.groupValue}
+                testID="receipt-group"
+                scaleTo={0.97}
+                onPress={showGroupPicker}
+                disabled={groups.length === 0}
+              >
+                <Text
+                  style={[styles.groupValueText, groups.length === 0 && styles.fieldValueTextDim]}
+                >
+                  {edits.group ? getSelectedGroupName() : 'No groups'}
+                </Text>
+                {groups.length > 0 && <Text style={styles.chev}>↓</Text>}
+              </PressableScale>
+            )}
+          </View>
+          {otherCurrency && edits.group && (
+            <Text testID="receipt-currency-warning" style={styles.currencyWarning}>
+              This receipt is in {otherCurrency}, but {edits.group.name} records {currency}. Amounts
+              are not converted.
+            </Text>
           )}
         </Entrance>
 
@@ -747,6 +756,9 @@ function ReceiptEditor({
           {editableItems.map((item, index) => {
             const assigned = userSelections[item.item_order];
             const split = typeof assigned === 'object' ? assigned : undefined;
+            const original = item.english_name
+              ? secondaryName(item.english_name, item.japanese_name)
+              : undefined;
             const splitSummary = split?.portions
               .map(({ memberId, units }) => {
                 const name = groupUsers.find((user) => user.id === memberId)?.name;
@@ -766,9 +778,9 @@ function ReceiptEditor({
                   <Text style={styles.itemName} numberOfLines={1}>
                     {item.english_name || item.japanese_name}
                   </Text>
-                  {item.english_name && item.japanese_name ? (
+                  {original ? (
                     <Text style={styles.itemNameJP} numberOfLines={1}>
-                      {item.japanese_name}
+                      {original}
                     </Text>
                   ) : null}
                 </View>
@@ -794,7 +806,7 @@ function ReceiptEditor({
                         style={styles.priceInput}
                         testID={`item-cost-${item.item_order}`}
                         accessibilityLabel={`Cost of ${item.english_name || item.japanese_name}`}
-                        value={costInputs[item.item_order] ?? item.cost.toString()}
+                        value={costInputs[item.item_order] ?? amountInput(item.cost, places)}
                         onChangeText={(t) => updateItemCost(item.item_order, t)}
                         keyboardType="decimal-pad"
                         selectTextOnFocus
@@ -955,8 +967,17 @@ function ReceiptEditor({
                 />
                 <Text style={styles.taxInputSuffix}>%</Text>
               </View>
-              <Text style={styles.taxAmount}>
-                {reviewing ? '—' : formatMoney(balance?.taxAmount ?? taxAmount, currency)}
+              <Text
+                testID="receipt-tax-amount"
+                style={[styles.taxAmount, taxIncluded && styles.taxAmountIncluded]}
+              >
+                {reviewing
+                  ? '—'
+                  : taxIncluded
+                    ? taxInside === null
+                      ? ''
+                      : `incl. ${formatMoney(taxInside, currency)}`
+                    : formatMoney(balance?.taxAmount ?? taxAmount, currency)}
               </Text>
             </View>
           </View>
@@ -1311,17 +1332,17 @@ const styles = StyleSheet.create({
     borderColor: theme.border,
     paddingHorizontal: 14,
     paddingVertical: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    justifyContent: 'center',
     minHeight: 48,
     ...shadow.sm,
   },
+  groupRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   groupValue: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   groupValueText: { fontSize: 14, color: theme.ink, fontWeight: '600', letterSpacing: -0.2 },
   fieldValueTextDim: { color: theme.inkFaint, fontWeight: '400' },
   chev: { fontSize: 12, color: theme.inkFaint, marginLeft: 2 },
   mutedHint: { fontSize: 13, color: theme.inkFaint, marginTop: 4 },
+  currencyWarning: { ...type.label, color: theme.warnText, marginTop: 8 },
   retryBtn: {
     paddingHorizontal: 12,
     paddingVertical: 6,
@@ -1565,7 +1586,9 @@ const styles = StyleSheet.create({
     minWidth: 56,
     textAlign: 'right',
   },
-  balanceWarning: { ...type.label, color: theme.warn, marginTop: 8 },
+  balanceWarning: { ...type.label, color: theme.warnText, marginTop: 8 },
+  // The tax inside the prices is part of the total, not added to it.
+  taxAmountIncluded: { color: theme.inkMuted, fontWeight: '500' },
   summaryActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
   summaryAction: {
     minHeight: 44,

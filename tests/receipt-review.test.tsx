@@ -4,7 +4,7 @@ import { uuid } from 'expo';
 import { randomUUID } from 'node:crypto';
 import { Alert } from 'react-native';
 import ReceiptDetailsScreen from '@/app/receipt-details';
-import { readReceipt } from '@/utils/receipt';
+import { receiptSchema } from '@/utils/receipt';
 import { createPhotoDraft, readDraft, saveDraft } from '@/utils/receipt-inbox';
 import { samplePhoto, setupInboxFiles } from './support/inbox-files';
 import {
@@ -18,9 +18,9 @@ import {
 jest.mock('expo-file-system', () =>
   jest.requireActual<typeof import('./support/inbox-files')>('./support/inbox-files'),
 );
+jest.mock('@/utils/scan-notifications', () => ({ dismissScanNotifications: jest.fn() }));
 jest.mock('@/utils/receipt-reminder-lifecycle', () => ({
   setActiveReceiptDraft: jest.fn(),
-  receiptLeftForLater: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock('expo-router', () => ({
   useFocusEffect: (effect: () => void) => {
@@ -80,8 +80,11 @@ function backend(allocate: (body: Record<string, unknown>) => Response) {
 const requestsTo = (fetch: jest.SpiedFunction<typeof globalThis.fetch>, path: string) =>
   fetch.mock.calls.filter(([input]) => urlOf(input).includes(path));
 
+// Opens the scan the way the loading screen does: saved in a draft.
 async function openWith(scan: unknown) {
-  jest.mocked(useLocalSearchParams).mockReturnValue({ data: JSON.stringify(scan) });
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  saveDraft({ ...draft, receipt: receiptSchema.parse(scan) });
+  jest.mocked(useLocalSearchParams).mockReturnValue({ draftId: draft.id });
   await render(<ReceiptDetailsScreen />);
   await screen.findByTestId('paid-by-aya');
 }
@@ -230,9 +233,7 @@ test('placed lines and their recalculation reopen from the inbox', async () => {
   backend(() => json(reconciledAllocation));
   const user = userEvent.setup();
   const draft = await createPhotoDraft(samplePhoto().uri);
-  const receipt = readReceipt(reviewScan);
-  if (!receipt) throw new Error('fixture did not parse');
-  saveDraft({ ...draft, receipt });
+  saveDraft({ ...draft, receipt: receiptSchema.parse(reviewScan) });
   jest.mocked(useLocalSearchParams).mockReturnValue({ draftId: draft.id });
 
   const { unmount } = await render(<ReceiptDetailsScreen />);

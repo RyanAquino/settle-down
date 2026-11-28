@@ -147,7 +147,7 @@ const styles = StyleSheet.create({
   },
   eyebrow: { fontSize: 10, fontWeight: '600', color: theme.inkFaint, letterSpacing: 0.6 },
   notice: { ...type.label, color: theme.inkMuted, paddingHorizontal: 14, paddingTop: 4 },
-  noticeAction: { color: theme.warn },
+  noticeAction: { color: theme.warnText },
   retry: {
     alignSelf: 'flex-start',
     marginHorizontal: 14,
