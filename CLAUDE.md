@@ -4,7 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Settle Down is an Expo SDK 58 / React Native app with Expo Router. It photographs a receipt, uploads it to a separate backend that parses the line items, lets the user assign each item to members of a Settle Up group (or mark it "shared"), then posts the split as a Settle Up transaction. The backend lives in another repo; this one is only the mobile client.
+Settle Down is an Expo SDK 58 / React Native app with Expo Router.
+It photographs a receipt, uploads it to a separate backend that parses the line items, lets the user assign each item to members of a Settle Up group (or mark it "shared"), then posts the split as a Settle Up transaction.
+The backend lives in another repo; this one is only the mobile client.
 
 ## Commands
 
@@ -18,7 +20,12 @@ npm run build:preview  # EAS internal-distribution build
 npm run update:preview # EAS OTA update to the preview channel (also :production variants)
 ```
 
-Run `npm run check` for formatting, typed lint, TypeScript, Jest/RNTL app tests, verification-tool tests, and Knip. Install tooling dependencies with `npm ci --prefix tools/verify-ios --ignore-scripts --omit=dev`. See `docs/ci.md` for native checks and CI activation. Tests live in `tests/`, outside Expo Router's `app/` directory. Receipt calculations, parsing, and API schemas live in `utils/receipt.ts`; retry logic is in `utils/retry.ts`; background scans are in `utils/scan-*.ts`. The removed `reset-project` script referenced a nonexistent file.
+Run `npm run check` for formatting, typed lint, TypeScript, Jest/RNTL app tests, verification-tool tests, and Knip.
+Install tooling dependencies with `npm ci --prefix tools/verify-ios --ignore-scripts --omit=dev`.
+See `docs/ci.md` for native checks and CI activation.
+Tests live in `tests/`, outside Expo Router's `app/` directory.
+Receipt calculations, parsing, and API schemas live in `utils/receipt.ts`; retry logic is in `utils/retry.ts`; background scans are in `utils/scan-*.ts`.
+The removed `reset-project` script referenced a nonexistent file.
 
 ## Architecture
 
@@ -66,30 +73,59 @@ The installation ID (`utils/installation.ts`) is a UUID stored once in the docum
 
 ### Non-obvious invariants
 
-- **Item cost is the line total.** `cost` from the API already includes quantity, so never multiply it by `quantity` when computing subtotals or splits.
-- **Discounts are allocated on the server.** From a backend that reports `reconciliation`, `cost` is each line's share after every discount, coupon, points and surcharge, and `list_price` is the printed price. While `reconciliation.status` is not `reconciled`, every `cost` is 0 so nothing can be split, and the details screen shows printed prices and the **Discounts & points** review. Corrections go to `POST /api/v1/receipts/allocations/` (`utils/receipt-recalculation.ts`) and the result is stored in the draft as `edits.allocation`, with `edits.adjustments` the corrected lines; sync stays blocked while they are out of step. Never compute deduction shares in the app: the rules live in the backend.
-- **A scan answer never outlives its draft.** Every saved server answer re-reads the draft in the same synchronous step and applies only while the draft still waits on that scan ID, so a late answer cannot bring back a discarded or submitted draft or overwrite a retake. `saveDraft` throws for a removed draft for the same reason.
-- **A retake or a retry is a new scan ID.** Scans are immutable on the server; reusing an ID for different bytes is a `409`. `removeDraft`, retakes and retries queue a delete for the scan they leave behind, and retakes and retries also dismiss its delivered push, which a tap would otherwise report as submitted or discarded.
-- **Per-item state is keyed by `item_order`, not array index.** This covers `userSelections`, `costInputs` and React keys. Items are sorted by `item_order` once on init.
-- **Amounts display in the selected group's currency.** `GET /groups/` returns each group's ISO `currency`, and `formatMoney` in `receipt-details.tsx` formats with `Intl` `symbol` style (`¥`, `NT$`, `HK$`). Whole amounts drop `.00`. Until a group is selected, amounts are plain numbers with no symbol. Don't hardcode a currency symbol.
-- **Multipart upload:** SDK 56+ replaced the global `fetch` with `expo/fetch`. Its FormData doesn't accept React Native's `{ uri, type, name }` objects, so append `new File(uri)` from `expo-file-system`. Never set `Content-Type` manually on multipart requests, because fetch has to add the boundary itself.
-- **`EXPO_PUBLIC_*` variables are inlined at bundle time.** `.env` is gitignored, so EAS cloud builds get these values from EAS environment variables. A build without a base URL keeps photos in the inbox and the details screen local.
-- **Verification builds hold offline photos.** With `extra.verifyOfflineImport`, simulated offline imports are saved without a scan and the sync loop leaves them alone until they are opened, so Maestro flows see them stay in the inbox.
+- **Item cost is the line total.**
+  `cost` from the API already includes quantity, so never multiply it by `quantity` when computing subtotals or splits.
+- **Discounts are allocated on the server.**
+  From a backend that reports `reconciliation`, `cost` is each line's share after every discount, coupon, points and surcharge, and `list_price` is the printed price.
+  While `reconciliation.status` is not `reconciled`, every `cost` is 0 so nothing can be split, and the details screen shows printed prices and the **Discounts & points** review.
+  Corrections go to `POST /api/v1/receipts/allocations/` (`utils/receipt-recalculation.ts`) and the result is stored in the draft as `edits.allocation`, with `edits.adjustments` the corrected lines; sync stays blocked while they are out of step.
+  Never compute deduction shares in the app: the rules live in the backend.
+- **A scan answer never outlives its draft.**
+  Every saved server answer re-reads the draft in the same synchronous step and applies only while the draft still waits on that scan ID, so a late answer cannot bring back a discarded or submitted draft or overwrite a retake.
+  `saveDraft` throws for a removed draft for the same reason.
+- **A retake or a retry is a new scan ID.**
+  Scans are immutable on the server; reusing an ID for different bytes is a `409`.
+  `removeDraft`, retakes and retries queue a delete for the scan they leave behind, and retakes and retries also dismiss its delivered push, which a tap would otherwise report as submitted or discarded.
+- **Per-item state is keyed by `item_order`, not array index.**
+  This covers `userSelections`, `costInputs` and React keys.
+  Items are sorted by `item_order` once on init.
+- **Amounts display in the selected group's currency.**
+  `GET /groups/` returns each group's ISO `currency`, and `formatMoney` in `receipt-details.tsx` formats with `Intl` `symbol` style (`¥`, `NT$`, `HK$`).
+  Whole amounts drop `.00`.
+  Until a group is selected, amounts are plain numbers with no symbol.
+  Don't hardcode a currency symbol.
+- **Multipart upload:** SDK 56+ replaced the global `fetch` with `expo/fetch`.
+  Its FormData doesn't accept React Native's `{ uri, type, name }` objects, so append `new File(uri)` from `expo-file-system`.
+  Never set `Content-Type` manually on multipart requests, because fetch has to add the boundary itself.
+- **`EXPO_PUBLIC_*` variables are inlined at bundle time.**
+  `.env` is gitignored, so EAS cloud builds get these values from EAS environment variables.
+  A build without a base URL keeps photos in the inbox and the details screen local.
+- **Verification builds hold offline photos.**
+  With `extra.verifyOfflineImport`, simulated offline imports are saved without a scan and the sync loop leaves them alone until they are opened, so Maestro flows see them stay in the inbox.
 - **Debug mock data:** setting `EXPO_PUBLIC_SHOW_DEBUG_SKIP_BUTTON=true` adds a "Skip to Receipt" button that opens the details screen with mock data, so you can work on that screen without a backend.
 
 ### UI conventions
 
-- Design tokens (`theme`, `shadow`, `type`, `motion`) and the per-user color helpers are in `utils/theme.ts`. Use `buildUserColorMap` (colors assigned by index, so they're always distinct) for a known member list.
+- Design tokens (`theme`, `shadow`, `type`, `motion`) and the per-user color helpers are in `utils/theme.ts`.
+  Use `buildUserColorMap` (colors assigned by index, so they're always distinct) for a known member list.
   `theme.success` and `theme.warn` are for dots, fills and borders; small text uses `theme.successText` and `theme.warnText`, which keep the 4.5:1 WCAG AA contrast on every surface (`tests/theme.test.ts`).
-- Use the built-in RN `Animated` API with `useNativeDriver`. Reanimated is installed but no Babel plugin or worklets are configured, so don't write Reanimated code. Reuse `Entrance` (staggered fade-and-lift) and `PressableScale` (press spring plus haptics) from `components/motion.tsx`.
-- Animated values are created with `useState(() => new Animated.Value(...))` rather than `useRef`, because the React Compiler is enabled (`experiments.reactCompiler`) and the lint rules for it apply. Existing `eslint-disable` comments for `react-hooks/*` each have a justification comment next to them; follow that pattern.
+- Use the built-in RN `Animated` API with `useNativeDriver`.
+  Reanimated is installed but no Babel plugin or worklets are configured, so don't write Reanimated code.
+  Reuse `Entrance` (staggered fade-and-lift) and `PressableScale` (press spring plus haptics) from `components/motion.tsx`.
+- Animated values are created with `useState(() => new Animated.Value(...))` rather than `useRef`, because the React Compiler is enabled (`experiments.reactCompiler`) and the lint rules for it apply.
+  Existing `eslint-disable` comments for `react-hooks/*` each have a justification comment next to them; follow that pattern.
 - Imports use the `@/` alias for the repo root.
 
 ## Distribution notes
 
 - `runtimeVersion` uses the `appVersion` policy, so OTA updates only reach builds with the same `expo.version` in `app.json`.
-- Builds, updates and restores use `@org-ryan/settle-down`. Keep the owner, EAS project ID and update URL in `app.config.ts`. Configure EAS environment variables in the org project.
-- Run **Publish Expo Go previews** on `main` to publish or restore the org preview. Each GitHub prerelease records its org update group in `expo-groups.json`.
+- Builds, updates and restores use `@org-ryan/settle-down`.
+  Keep the owner, EAS project ID and update URL in `app.config.ts`.
+  Configure EAS environment variables in the org project.
+- Run **Publish Expo Go previews** on `main` to publish or restore the org preview.
+  Each GitHub prerelease records its org update group in `expo-groups.json`.
 - Restoring a preview from before background scans keeps working with the synchronous `/receipt-items/` route, but it hides drafts whose photo was retaken: a retake is saved as `photo-<scanId>.<ext>`, and older bundles accept only `photo.<ext>`.
   Both snapshots name the retaken photo, so the draft stays on the device and comes back when a newer preview is published.
-- Expo Go QR links from `eas update` return a 403 for people who aren't members of the Expo project. To share, invite testers to the `org-ryan` org and use the org project's update, or share internal-distribution EAS builds. iOS builds need a paid Apple Developer account.
+- Expo Go QR links from `eas update` return a 403 for people who aren't members of the Expo project.
+  To share, invite testers to the `org-ryan` org and use the org project's update, or share internal-distribution EAS builds.
+  iOS builds need a paid Apple Developer account.

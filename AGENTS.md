@@ -26,13 +26,26 @@ Run `npm start` for the Expo dev server, or `npm run ios` / `npm run android` fo
 
 ## Receipt flow
 
-- `app/index.tsx` mounts the camera while the home screen is focused. Preserve camera release on navigation. Capture, library selection, and inbox retry use `prepareScan` to pass an opaque request ID to `app/loading.tsx`. The selected photo or draft stays in memory until the loading screen claims it.
-- The upload screen treats only an explicit `isConnected === false` as offline. Save camera captures and library imports in the Receipt Inbox before upload. When offline or after upload retries are exhausted, return users to the inbox; the photo uploads by itself once the app is online.
+- `app/index.tsx` mounts the camera while the home screen is focused.
+  Preserve camera release on navigation.
+  Capture, library selection, and inbox retry use `prepareScan` to pass an opaque request ID to `app/loading.tsx`.
+  The selected photo or draft stays in memory until the loading screen claims it.
+- The upload screen treats only an explicit `isConnected === false` as offline.
+  Save camera captures and library imports in the Receipt Inbox before upload.
+  When offline or after upload retries are exhausted, return users to the inbox; the photo uploads by itself once the app is online.
   A notification tap can cover the upload screen, and `router` acts on the top screen, so a covered upload screen never uses `router`: it handles a failed upload once it is back on top, and when its draft disappears it removes only itself from the history.
-- Scans run in the background: `utils/scan-api.ts` talks to the scan routes, and `utils/scan-sync.ts` uploads waiting photos, checks scans being read, saves results into their draft, and deletes the server copy. A retake or retry is always a new scan ID. Never let a late server answer recreate a removed draft or overwrite a newer scan.
-- Append an `expo-file-system` File to the multipart field `file` and let fetch set the boundary. When the result arrives while the loading screen is focused, it replaces itself with `/receipt-details?draftId=`. Screens pass draft IDs, never serialized receipts.
-- Build request headers with `apiHeaders()` in `utils/api.ts`, which adds the bearer token, the ngrok header and `X-Installation-Id`. Remote push reaches only Expo Go on iOS (`pushAvailable()`), so native builds and Maestro flows never show **Notify me**.
-- Keep API schemas, receipt parsing, totals, split payloads, and currency formatting in `utils/receipt.ts`. Each item's `cost` already covers its full quantity. Use `item_order` as the stable key for rendering, cost edits, and member selections. Format amounts using the selected group's currency and display plain numbers until a currency is available.
+- Scans run in the background: `utils/scan-api.ts` talks to the scan routes, and `utils/scan-sync.ts` uploads waiting photos, checks scans being read, saves results into their draft, and deletes the server copy.
+  A retake or retry is always a new scan ID.
+  Never let a late server answer recreate a removed draft or overwrite a newer scan.
+- Append an `expo-file-system` File to the multipart field `file` and let fetch set the boundary.
+  When the result arrives while the loading screen is focused, it replaces itself with `/receipt-details?draftId=`.
+  Screens pass draft IDs, never serialized receipts.
+- Build request headers with `apiHeaders()` in `utils/api.ts`, which adds the bearer token, the ngrok header and `X-Installation-Id`.
+  Remote push reaches only Expo Go on iOS (`pushAvailable()`), so native builds and Maestro flows never show **Notify me**.
+- Keep API schemas, receipt parsing, totals, split payloads, and currency formatting in `utils/receipt.ts`.
+  Each item's `cost` already covers its full quantity.
+  Use `item_order` as the stable key for rendering, cost edits, and member selections.
+  Format amounts using the selected group's currency and display plain numbers until a currency is available.
 
 ## UI and tests
 
