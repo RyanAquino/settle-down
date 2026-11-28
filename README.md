@@ -34,16 +34,30 @@ The app checks on receipts being read when it starts and when it comes back to t
 
 Scanned drafts save edits, the selected group, payer, and item assignments on this device as you work. Tap **Save for later** to return to the inbox, or reopen the draft after leaving the app. A confirmed Settle Up submission or an explicit **Discard** removes the draft and its inbox photo.
 
+### Permissions
+
+The first time the app opens, it asks for the camera and then for notifications, back to back, so allowing them is a single step.
+An install from before this request is asked once too, and only for what it was never asked.
+Nothing else in the app asks for a permission.
+Without camera access, the camera screen links to Settings, and **Pick from library** still works, because the system photo picker needs no permission.
+Without notifications, receipts still pick up their scan results when the app opens, with no reminders or pushes.
+In Expo Go the permissions belong to Expo Go, so a device where Expo Go already has them sees no prompt.
+
 ### Scan notifications
 
-In Expo Go on iOS, the waiting screen offers **Notify me when it’s ready** while notifications have not been allowed yet.
-Once notifications are allowed, the app registers its push token with the backend on every launch, and the backend sends a push when a scan finishes.
-Tapping it opens the receipt, the camera to retake an unreadable photo, or a new scan of one that failed.
+In Expo Go on iOS, the backend sends a push when a scan finishes, with no opt-in.
+Whenever notifications are allowed, at the first-launch prompt or later in Settings, the app registers its push token with the backend, and it registers again on every launch.
+Tapping the push opens the receipt, the camera to retake an unreadable photo, or a new scan of one that failed.
 Native builds and Android pick results up when the app opens instead, because they cannot receive push.
 
 ### Receipt reminders in Expo Go
 
-Settle Down schedules local notifications in the SDK 58 Expo Go app. Allow notifications for Expo Go when you first leave a receipt for later. The three-hour reminder keeps its original deadline. Receipts due the next morning share a 9 AM reminder. If you change time zones while Expo Go is closed, the pending morning alert can still fire on the previous zone’s schedule. Reopening Settle Down before delivery updates it to the current zone.
+Settle Down schedules local notifications in the SDK 58 Expo Go app.
+Allow notifications for Expo Go when the app asks as it first opens, or later in Settings from the inbox’s **Enable reminders**.
+The three-hour reminder keeps its original deadline.
+Receipts due the next morning share a 9 AM reminder.
+If you change time zones while Expo Go is closed, the pending morning alert can still fire on the previous zone’s schedule.
+Reopening Settle Down before delivery updates it to the current zone.
 
 A reminder for a single receipt says where its scan stands.
 It never asks you to scan a photo the backend already has, because that scan may have finished, and been announced by push, long before the reminder fires.
@@ -63,9 +77,9 @@ On iOS, tapping a reminder while Expo Go is in the background returns to the sav
 
 ```
 app/
-  _layout.tsx          Root stack (no headers, slide transitions)
+  _layout.tsx          Root stack (no headers, slide transitions); asks for permissions on first launch
   index.tsx            Home: hosts the camera, plus an optional debug "Skip to Receipt" button
-  camera.tsx           Camera view, shutter, library picker, permission prompt
+  camera.tsx           Camera view, shutter, library picker, link to camera Settings
   inbox.tsx            Reopen and discard saved receipt drafts
   loading.tsx          Connectivity check, upload with retries, offline fallbacks
   receipt-details.tsx  Item editing, member assignment, Settle Up sync
@@ -75,6 +89,7 @@ utils/
   theme.ts             Colors, type scale, shadows, per-user color mapping
   receipt-inbox.ts     Saved drafts, their photos and their background scans
   scan-sync.ts         Uploads waiting photos and picks up finished scans
+  permissions.ts       The one-time camera and notification request on first launch
 ```
 
 ## Backend API

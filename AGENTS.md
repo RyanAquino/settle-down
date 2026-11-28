@@ -41,7 +41,13 @@ Run `npm start` for the Expo dev server, or `npm run ios` / `npm run android` fo
   When the result arrives while the loading screen is focused, it replaces itself with `/receipt-details?draftId=`.
   Screens pass draft IDs, never serialized receipts.
 - Build request headers with `apiHeaders()` in `utils/api.ts`, which adds the bearer token, the ngrok header and `X-Installation-Id`.
-  Remote push reaches only Expo Go on iOS (`pushAvailable()`), so native builds and Maestro flows never show **Notify me**.
+  Remote push reaches only Expo Go on iOS (`pushAvailable()`).
+  It needs no opt-in: the push token registers by itself whenever notifications are allowed.
+- The first launch asks for every permission at once, camera then notifications, back to back (`utils/permissions.ts`).
+  Never add another permission prompt anywhere; without access, link to Settings.
+  `tests/permissions.test.ts` fails on any other permission request in `app/`, `components/` or `utils/`.
+  The home screen and the camera show nothing until both prompts are answered.
+  In Maestro flows, `launchApp` sets the camera before the launch and the iOS driver answers the notification prompt from `permissions.all`, so a flow's first step on the home screen waits for both answers.
 - Keep API schemas, receipt parsing, totals, split payloads, and currency formatting in `utils/receipt.ts`.
   Each item's `cost` already covers its full quantity.
   Use `item_order` as the stable key for rendering, cost edits, and member selections.

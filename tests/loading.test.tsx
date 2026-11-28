@@ -15,14 +15,12 @@ import {
   type DraftScan,
 } from '@/utils/receipt-inbox';
 import {
-  getReminderPermissionSnapshot,
   receiptLeftForLater,
   setActiveReceiptDraft,
   setScanWaitingScreen,
-  subscribeReminderPermission,
 } from '@/utils/receipt-reminder-lifecycle';
 import { pendingScanDeletes } from '@/utils/scan-deletes';
-import { dismissScanNotifications, pushAvailable } from '@/utils/scan-notifications';
+import { dismissScanNotifications } from '@/utils/scan-notifications';
 import { prepareScan } from '@/utils/scan-request';
 import { syncScans, uploadScan, type UploadOutcome } from '@/utils/scan-sync';
 import LoadingScreen from '../app/loading';
@@ -41,13 +39,8 @@ jest.mock('@/utils/receipt-reminder-lifecycle', () => ({
   setActiveReceiptDraft: jest.fn(),
   setScanWaitingScreen: jest.fn(() => jest.fn()),
   receiptLeftForLater: jest.fn().mockResolvedValue(undefined),
-  subscribeReminderPermission: jest.fn(() => jest.fn()),
-  getReminderPermissionSnapshot: jest.fn(),
 }));
-jest.mock('@/utils/scan-notifications', () => ({
-  dismissScanNotifications: jest.fn(),
-  pushAvailable: jest.fn(),
-}));
+jest.mock('@/utils/scan-notifications', () => ({ dismissScanNotifications: jest.fn() }));
 // The screen drives these; the sync loop's own tests cover the network.
 jest.mock('@/utils/scan-sync', () => ({
   ...jest.requireActual<typeof import('@/utils/scan-sync')>('@/utils/scan-sync'),
@@ -143,8 +136,6 @@ beforeEach(() => {
   mockExpoExtra.verifyOfflineImport = false;
   jest.spyOn(uuid, 'v4').mockImplementation(randomUUID);
   alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
-  jest.mocked(pushAvailable).mockReturnValue(false);
-  jest.mocked(getReminderPermissionSnapshot).mockReturnValue('undetermined');
   online(true);
   uploadAnswers('queued');
   open({ photoUri: samplePhoto().uri });
@@ -202,39 +193,14 @@ test('the photo shows as uploading until the server accepts it', async () => {
   expect(screen.getByText('Reading receipt')).toBeOnTheScreen();
 });
 
-test('Scan another leaves the receipt reading in the background', async () => {
+test('Scan another, the only action while reading, leaves the receipt reading in the background', async () => {
   await render(<LoadingScreen />);
-  await userEvent.setup().press(await screen.findByRole('button', { name: 'Scan another' }));
+  const scanAnother = await screen.findByRole('button', { name: 'Scan another' });
+  // Push needs no opt-in here: the first launch already asked for notifications.
+  expect(screen.getAllByRole('button')).toEqual([scanAnother]);
+  await userEvent.setup().press(scanAnother);
   expect(router.dismissTo).toHaveBeenCalledWith('/');
-});
-
-test.each([
-  [true, 'undetermined', true],
-  [true, 'enabled', false],
-  [true, 'denied', false],
-  [false, 'undetermined', false],
-] as const)(
-  'Notify me shows where push can arrive (%s) while permission is %s: %s',
-  async (available, permission, shown) => {
-    jest.mocked(pushAvailable).mockReturnValue(available);
-    jest.mocked(getReminderPermissionSnapshot).mockReturnValue(permission);
-    await render(<LoadingScreen />);
-    await screen.findByRole('button', { name: 'Scan another' });
-    const notify = screen.queryByRole('button', { name: 'Notify me when it’s ready' });
-    expect(notify !== null).toBe(shown);
-  },
-);
-
-test('Notify me asks for permission and confirms once it is granted', async () => {
-  jest.mocked(pushAvailable).mockReturnValue(true);
-  await render(<LoadingScreen />);
-  const notify = await screen.findByRole('button', { name: 'Notify me when it’s ready' });
-  await userEvent.setup().press(notify);
-  expect(receiptLeftForLater).toHaveBeenCalledTimes(1);
-  expect(screen.queryByRole('button', { name: 'Notify me when it’s ready' })).toBeNull();
-  jest.mocked(getReminderPermissionSnapshot).mockReturnValue('enabled');
-  await act(() => jest.mocked(subscribeReminderPermission).mock.lastCall?.[0]());
-  expect(screen.getByText('We’ll notify you when it’s ready.')).toBeOnTheScreen();
+  expect(receiptLeftForLater).not.toHaveBeenCalled();
 });
 
 test('an unreadable photo is retaken in the same draft, and closing the camera keeps the original', async () => {

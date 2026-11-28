@@ -5,6 +5,7 @@ import Constants from 'expo-constants';
 import type { Href } from 'expo-router';
 import { observeReminderPresentation } from '@/utils/verify-reminder-presentation';
 import { listDrafts, readDraft, subscribeToInbox } from '@/utils/receipt-inbox';
+import { subscribeToPermissionRequest } from '@/utils/permissions';
 import {
   parseScanResult,
   pushAvailable,
@@ -14,7 +15,6 @@ import {
 import { prepareScan } from '@/utils/scan-request';
 import { syncScans } from '@/utils/scan-sync';
 import {
-  askForReceiptReminders,
   getReceiptReminderPermission,
   parseReceiptReminder,
   presentReceiptReminder,
@@ -57,13 +57,15 @@ export function setScanWaitingScreen(id: string) {
   };
 }
 
-// Registers this launch's push token once notifications are allowed, so a
-// scan finished while the app is away can say so.
+// Registers the push token whenever notifications are allowed, however they were
+// allowed (the first-launch prompt or Settings): once per launch, and again after
+// they are turned off and on. A scan finished while the app is away can then say so.
 function registerForScanResults() {
   if (pushRegistered || registering || permission !== 'enabled' || !pushAvailable()) return;
   registering = registerPushToken()
     .then((registered) => {
-      pushRegistered = registered;
+      // Turned off meanwhile: register again once they are back on.
+      pushRegistered = registered && permission === 'enabled';
     })
     .finally(() => {
       registering = null;
@@ -74,6 +76,7 @@ async function refreshPermission() {
   const next = await getReceiptReminderPermission();
   if (permission !== next) {
     permission = next;
+    if (next !== 'enabled') pushRegistered = false;
     for (const listener of listeners) listener();
   }
   registerForScanResults();
@@ -87,11 +90,10 @@ function synchronize() {
   void syncReceiptReminders().catch(reportReminderError);
 }
 
+// Never asks for permission: the first launch already did, once.
 export async function receiptLeftForLater() {
   if (!native) return;
   try {
-    await askForReceiptReminders();
-    await refreshPermission();
     await syncReceiptReminders();
   } catch (error) {
     reportReminderError(error);
@@ -176,6 +178,8 @@ export function startReceiptReminders(navigate: (href: Href) => void) {
   const state = AppState.addEventListener('change', (next) => {
     if (next === 'active') resume();
   });
+  // The first-launch request has its answers, which may have allowed notifications.
+  const answered = subscribeToPermissionRequest(resume);
   let lastTap = '';
   function openReminder(draftIds: string[], token: string) {
     if (draftIds.length > 1) {
@@ -237,6 +241,7 @@ export function startReceiptReminders(navigate: (href: Href) => void) {
   return () => {
     taps.remove();
     state.remove();
+    answered();
     unsubscribe();
     Notifications.setNotificationHandler(null);
   };

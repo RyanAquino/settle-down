@@ -1,10 +1,21 @@
 appId: com.ryan.aquino.settledown
-name: Enable notifications in Settings and skip missed reminders
+name: Deny notifications at first launch, enable them in Settings and skip missed reminders
+# A new install asks for the camera, then notifications, as soon as it opens, and
+# never asks again. launchApp allows the camera before the launch, and Maestro
+# answers the notification prompt from all: deny. The home screen shows only once
+# both are answered, so the first step below waits for them.
 ---
 - launchApp:
     permissions:
       all: deny
       camera: allow
+- assertVisible: Point at a receipt
+- tapOn:
+    id: receipt-inbox
+- assertVisible: No saved receipts
+- assertVisible: Enable reminders
+- takeScreenshot: denied-at-first-launch
+- tapOn: Back
 - tapOn:
     id: verify-offline-reminder-photo
 - assertVisible: 'You.re offline'

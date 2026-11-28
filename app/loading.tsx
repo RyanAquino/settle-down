@@ -1,6 +1,6 @@
 import { View, Text, StyleSheet, Image, Animated, Easing, Alert } from 'react-native';
 import { useLocalSearchParams, router, useFocusEffect, useNavigation } from 'expo-router';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import * as Haptics from 'expo-haptics';
 import Constants from 'expo-constants';
 import NetInfo from '@react-native-community/netinfo';
@@ -14,13 +14,8 @@ import {
   subscribeToInbox,
   type ReceiptDraft,
 } from '@/utils/receipt-inbox';
-import {
-  getReminderPermissionSnapshot,
-  receiptLeftForLater,
-  setScanWaitingScreen,
-  subscribeReminderPermission,
-} from '@/utils/receipt-reminder-lifecycle';
-import { dismissScanNotifications, pushAvailable } from '@/utils/scan-notifications';
+import { receiptLeftForLater, setScanWaitingScreen } from '@/utils/receipt-reminder-lifecycle';
+import { dismissScanNotifications } from '@/utils/scan-notifications';
 import { retakeScan, retryScan, syncScans, uploadScan } from '@/utils/scan-sync';
 import { useActiveReceiptDraft } from '@/utils/use-active-receipt-draft';
 import { pendingScan, releaseScan } from '@/utils/scan-request';
@@ -389,12 +384,6 @@ function ScanProgress({
   leaving: Leaving | null;
 }) {
   const scanning = !leaving;
-  const permission = useSyncExternalStore(
-    subscribeReminderPermission,
-    getReminderPermissionSnapshot,
-    getReminderPermissionSnapshot,
-  );
-  const [askedToNotify, setAskedToNotify] = useState(false);
 
   // scanning beam animation - sweeps top to bottom and back
   const [beam] = useState(() => new Animated.Value(0));
@@ -421,8 +410,6 @@ function ScanProgress({
     : reading
       ? 'You can lock your phone or scan another'
       : 'Sending your photo';
-  // Push reaches only some installations, and only once notifications are allowed.
-  const offerNotify = pushAvailable() && permission === 'undetermined' && !askedToNotify;
 
   return (
     <View style={styles.container}>
@@ -465,12 +452,12 @@ function ScanProgress({
           ))}
         </Entrance>
 
-        {/* Room for the actions is kept from the start, so nothing moves when they appear. */}
+        {/* Room for the button is kept from the start, so nothing moves when it appears. */}
         <View style={styles.waitingActions}>
           {leaving?.note ? (
             <Text style={styles.offlineNote}>{leaving.note}</Text>
           ) : reading && !leaving ? (
-            <Entrance distance={8} style={styles.actionStack}>
+            <Entrance distance={8}>
               <PressableScale
                 style={styles.primaryButton}
                 haptic="light"
@@ -479,22 +466,6 @@ function ScanProgress({
               >
                 <Text style={styles.primaryButtonText}>Scan another</Text>
               </PressableScale>
-              {offerNotify ? (
-                <PressableScale
-                  style={styles.secondaryButton}
-                  testID="notify-when-ready"
-                  onPress={() => {
-                    setAskedToNotify(true);
-                    void receiptLeftForLater();
-                  }}
-                >
-                  <Text style={styles.secondaryButtonText}>Notify me when it’s ready</Text>
-                </PressableScale>
-              ) : askedToNotify && permission === 'enabled' ? (
-                <View style={styles.notice}>
-                  <Text style={styles.noticeText}>We’ll notify you when it’s ready.</Text>
-                </View>
-              ) : null}
             </Entrance>
           ) : null}
         </View>
@@ -648,9 +619,8 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
 
-  // Two buttons and the gap between them.
-  waitingActions: { alignSelf: 'stretch', alignItems: 'stretch', marginTop: 36, minHeight: 110 },
-  actionStack: { gap: 10 },
+  // One button's height, the tallest thing shown here.
+  waitingActions: { alignSelf: 'stretch', marginTop: 36, minHeight: 50 },
   primaryButton: {
     minHeight: 50,
     paddingHorizontal: 24,
@@ -660,19 +630,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   primaryButtonText: { ...type.body, color: theme.surface },
-  secondaryButton: {
-    minHeight: 50,
-    paddingHorizontal: 24,
-    borderRadius: theme.radius,
-    backgroundColor: theme.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.borderStrong,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  secondaryButtonText: { ...type.body, color: theme.ink },
-  notice: { minHeight: 50, alignItems: 'center', justifyContent: 'center' },
-  noticeText: { ...type.label, color: theme.inkMuted, textAlign: 'center' },
   offlineNote: {
     fontSize: 13,
     color: theme.warnText,

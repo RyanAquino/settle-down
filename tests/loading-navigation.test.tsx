@@ -18,11 +18,7 @@ import {
   saveDraft,
 } from '@/utils/receipt-inbox';
 import { receiptSchema } from '@/utils/receipt';
-import {
-  getReminderPermissionSnapshot,
-  setScanWaitingScreen,
-} from '@/utils/receipt-reminder-lifecycle';
-import { pushAvailable } from '@/utils/scan-notifications';
+import { setScanWaitingScreen } from '@/utils/receipt-reminder-lifecycle';
 import { prepareScan } from '@/utils/scan-request';
 import { uploadScan, type UploadOutcome } from '@/utils/scan-sync';
 import LoadingScreen from '../app/loading';
@@ -43,13 +39,8 @@ jest.mock('@/utils/receipt-reminder-lifecycle', () => ({
   setActiveReceiptDraft: jest.fn(() => jest.fn()),
   setScanWaitingScreen: jest.fn(() => jest.fn()),
   receiptLeftForLater: jest.fn().mockResolvedValue(undefined),
-  subscribeReminderPermission: jest.fn(() => jest.fn()),
-  getReminderPermissionSnapshot: jest.fn(),
 }));
-jest.mock('@/utils/scan-notifications', () => ({
-  dismissScanNotifications: jest.fn(),
-  pushAvailable: jest.fn(),
-}));
+jest.mock('@/utils/scan-notifications', () => ({ dismissScanNotifications: jest.fn() }));
 jest.mock('@/utils/scan-sync', () => ({
   ...jest.requireActual<typeof import('@/utils/scan-sync')>('@/utils/scan-sync'),
   uploadScan: jest.fn(),
@@ -109,8 +100,6 @@ setupInboxFiles();
 beforeEach(() => {
   jest.spyOn(uuid, 'v4').mockImplementation(randomUUID);
   alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
-  jest.mocked(pushAvailable).mockReturnValue(false);
-  jest.mocked(getReminderPermissionSnapshot).mockReturnValue('undetermined');
   jest
     .mocked(NetInfo.fetch)
     .mockResolvedValue({ isConnected: true } as Awaited<ReturnType<typeof NetInfo.fetch>>);

@@ -8,21 +8,48 @@ import * as ImagePicker from 'expo-image-picker';
 import { CameraSession } from '@/components/camera-session';
 import { theme } from '@/utils/theme';
 import { Entrance, PressableScale } from '@/components/motion';
+import { usePermissionRequestSettled } from '@/utils/permissions';
 
 const scanPhoto = (photoUri: string, fromLibrary: boolean) =>
   router.push(prepareScan(fromLibrary ? { photoUri, fromLibrary } : { photoUri }));
 
-// The home screen scans each photo it takes. A screen retaking a photo passes
-// `onPhoto` to receive it instead, and `onClose` to offer a way back.
-export default function CameraScreen({
-  onPhoto = scanPhoto,
-  onClose,
-}: {
+type CameraProps = {
   onPhoto?: (photoUri: string, fromLibrary: boolean) => void;
   onClose?: () => void;
-}) {
+};
+
+// The home screen scans each photo it takes. A screen retaking a photo passes
+// `onPhoto` to receive it instead, and `onClose` to offer a way back.
+export default function CameraScreen(props: CameraProps) {
+  // On the first launch the permission prompts cover this screen. It waits for their
+  // answers, so nothing behind them can be pressed and the camera never shows a
+  // permission read before the camera prompt was answered.
+  const settled = usePermissionRequestSettled();
+  if (!settled) {
+    return (
+      <View style={styles.container}>
+        {props.onClose && <CloseButton onClose={props.onClose} />}
+      </View>
+    );
+  }
+  return <ReceiptCamera {...props} />;
+}
+
+function CloseButton({ onClose }: { onClose: () => void }) {
   const insets = useSafeAreaInsets();
-  const [permission, requestPermission, refreshPermission] = useCameraPermissions();
+  return (
+    <View style={[styles.closeOverlay, { top: insets.top + 10 }]}>
+      <PressableScale style={styles.closeButton} haptic="light" onPress={onClose}>
+        <Text style={styles.closeButtonText}>Close</Text>
+      </PressableScale>
+    </View>
+  );
+}
+
+function ReceiptCamera({ onPhoto = scanPhoto, onClose }: CameraProps) {
+  // Read once the first-launch request has its answer. The app never asks again:
+  // without access, the only way to turn the camera on is Settings.
+  const [permission, , refreshPermission] = useCameraPermissions();
   const [isFocused, setIsFocused] = useState(false);
   const [appState, setAppState] = useState(AppState.currentState);
   const pickingFromLibrary = useRef(false);
@@ -69,13 +96,7 @@ export default function CameraScreen({
     }
   };
 
-  const close = onClose ? (
-    <View style={[styles.closeOverlay, { top: insets.top + 10 }]}>
-      <PressableScale style={styles.closeButton} haptic="light" onPress={onClose}>
-        <Text style={styles.closeButtonText}>Close</Text>
-      </PressableScale>
-    </View>
-  ) : null;
+  const close = onClose ? <CloseButton onClose={onClose} /> : null;
 
   if (!permission) return <View style={styles.container}>{close}</View>;
 
@@ -88,27 +109,18 @@ export default function CameraScreen({
         </Entrance>
         <Entrance delay={80} distance={16}>
           <Text style={styles.permissionBody}>
-            Allow camera access to take a receipt photo, or choose one from your library.
+            Turn on camera access in Settings to take a receipt photo, or choose one from your
+            library.
           </Text>
         </Entrance>
         <Entrance delay={160} distance={16}>
           <PressableScale
-            testID="allow-camera"
+            testID="open-camera-settings"
             style={styles.permissionBtn}
             haptic="medium"
-            onPress={() => {
-              if (permission.canAskAgain) {
-                void requestPermission().catch(() =>
-                  Alert.alert('Error', 'Unable to request camera access.'),
-                );
-              } else {
-                void Linking.openSettings();
-              }
-            }}
+            onPress={() => void Linking.openSettings()}
           >
-            <Text style={styles.permissionBtnText}>
-              {permission.canAskAgain ? 'Allow camera' : 'Open settings'}
-            </Text>
+            <Text style={styles.permissionBtnText}>Open settings</Text>
           </PressableScale>
         </Entrance>
         <PressableScale

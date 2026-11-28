@@ -8,6 +8,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import CameraScreen from './camera';
 import { apiBaseUrl } from '@/utils/api';
+import { usePermissionRequestSettled } from '@/utils/permissions';
 import { createPhotoDraft } from '@/utils/receipt-inbox';
 import { Entrance, PressableScale } from '@/components/motion';
 
@@ -51,6 +52,7 @@ export default function Index() {
   const insets = useSafeAreaInsets();
   const [isFocused, setIsFocused] = useState(true);
   const showDebugButton = process.env.EXPO_PUBLIC_SHOW_DEBUG_SKIP_BUTTON === 'true';
+  const settled = usePermissionRequestSettled();
 
   useFocusEffect(
     useCallback(() => {
@@ -60,6 +62,9 @@ export default function Index() {
       };
     }, []),
   );
+
+  // The first launch's permission prompts cover this screen until they are answered.
+  if (!settled) return <View style={styles.container} />;
 
   return (
     <View style={styles.container}>

@@ -47,8 +47,10 @@ export async function getReceiptReminderPermission(): Promise<
   return 'undetermined';
 }
 
+// Shows the notification prompt if this install was never asked. Only the
+// first-launch request (utils/permissions.ts) calls it; nothing else prompts.
 let prompt: Promise<void> | null = null;
-export function askForReceiptReminders(): Promise<void> {
+export function requestNotificationPermission(): Promise<void> {
   if (!native()) return Promise.resolve();
   if (!prompt) {
     prompt = (async () => {

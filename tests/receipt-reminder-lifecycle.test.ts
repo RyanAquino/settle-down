@@ -6,14 +6,18 @@ import {
   observeReminderPresentation,
   subscribeToVerifiedDeliveries,
 } from '@/utils/verify-reminder-presentation';
+import { subscribeToPermissionRequest } from '@/utils/permissions';
 import { listDrafts, readDraft, type ReceiptDraft } from '@/utils/receipt-inbox';
 import { pushAvailable, registerPushToken } from '@/utils/scan-notifications';
 import { pendingScan } from '@/utils/scan-request';
 import { syncScans } from '@/utils/scan-sync';
 import {
+  getReceiptReminderPermission,
   parseReceiptReminder,
   presentReceiptReminder,
   receiptReminderForPresentation,
+  requestNotificationPermission,
+  syncReceiptReminders,
 } from '@/utils/receipt-reminders';
 import {
   getReminderPermissionSnapshot,
@@ -41,13 +45,16 @@ jest.mock('@/utils/receipt-inbox', () => ({
   subscribeToInbox: jest.fn(() => jest.fn()),
 }));
 jest.mock('@/utils/scan-sync', () => ({ syncScans: jest.fn().mockResolvedValue(undefined) }));
+jest.mock('@/utils/permissions', () => ({
+  subscribeToPermissionRequest: jest.fn(() => jest.fn()),
+}));
 jest.mock('@/utils/scan-notifications', () => ({
   ...jest.requireActual<typeof import('@/utils/scan-notifications')>('@/utils/scan-notifications'),
   pushAvailable: jest.fn(() => false),
   registerPushToken: jest.fn(),
 }));
 jest.mock('@/utils/receipt-reminders', () => ({
-  askForReceiptReminders: jest.fn(async () => {}),
+  requestNotificationPermission: jest.fn(async () => {}),
   getReceiptReminderPermission: jest.fn().mockResolvedValue('enabled'),
   syncReceiptReminders: jest.fn(async () => {}),
   parseReceiptReminder: jest.fn(),
@@ -363,6 +370,90 @@ test('push tokens register once per launch where push can arrive, after permissi
   resume('active');
   await receiptLeftForLater();
   await flush();
+  expect(registerPushToken).toHaveBeenCalledTimes(2);
+  stop?.();
+});
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+test('leaving a receipt for later keeps its reminders in step and asks for nothing', async () => {
+  await receiptLeftForLater();
+  expect(syncReceiptReminders).toHaveBeenCalledTimes(1);
+  expect(requestNotificationPermission).not.toHaveBeenCalled();
+  expect(getReceiptReminderPermission).not.toHaveBeenCalled();
+});
+
+test('notifications allowed at the first-launch prompt register the push token once, with no resume needed', async () => {
+  const listen = jest.spyOn(AppState, 'addEventListener');
+  jest.mocked(pushAvailable).mockReturnValue(true);
+  jest.mocked(registerPushToken).mockResolvedValue(true);
+  jest.mocked(getReceiptReminderPermission).mockResolvedValue('undetermined');
+  const stop = startReceiptReminders(jest.fn());
+  await flush();
+  expect(getReminderPermissionSnapshot()).toBe('undetermined');
+  expect(registerPushToken).not.toHaveBeenCalled();
+
+  jest.mocked(getReceiptReminderPermission).mockResolvedValue('enabled');
+  const [answered] = jest.mocked(subscribeToPermissionRequest).mock.lastCall!;
+  answered();
+  await flush();
+  expect(getReminderPermissionSnapshot()).toBe('enabled');
+  expect(registerPushToken).toHaveBeenCalledTimes(1);
+  // iOS also reports the app active again once the prompt closes.
+  listen.mock.lastCall![1]('active');
+  await flush();
+  expect(registerPushToken).toHaveBeenCalledTimes(1);
+
+  stop?.();
+  expect(jest.mocked(subscribeToPermissionRequest).mock.results.at(-1)?.value).toHaveBeenCalled();
+});
+
+test('notifications turned on in Settings register on return to the app, and again after being turned off and on', async () => {
+  const listen = jest.spyOn(AppState, 'addEventListener');
+  jest.mocked(pushAvailable).mockReturnValue(true);
+  jest.mocked(registerPushToken).mockResolvedValue(true);
+  jest.mocked(getReceiptReminderPermission).mockResolvedValue('denied');
+  const stop = startReceiptReminders(jest.fn());
+  await flush();
+  const resume = async (permission: 'enabled' | 'denied') => {
+    jest.mocked(getReceiptReminderPermission).mockResolvedValue(permission);
+    listen.mock.lastCall![1]('active');
+    await flush();
+  };
+  expect(registerPushToken).not.toHaveBeenCalled();
+  await resume('enabled');
+  expect(registerPushToken).toHaveBeenCalledTimes(1);
+  await resume('enabled');
+  expect(registerPushToken).toHaveBeenCalledTimes(1);
+  await resume('denied');
+  expect(registerPushToken).toHaveBeenCalledTimes(1);
+  await resume('enabled');
+  expect(registerPushToken).toHaveBeenCalledTimes(2);
+  stop?.();
+});
+
+test('a registration that finishes after notifications were turned off registers again once they are back on', async () => {
+  const listen = jest.spyOn(AppState, 'addEventListener');
+  jest.mocked(pushAvailable).mockReturnValue(true);
+  let finish!: (registered: boolean) => void;
+  jest
+    .mocked(registerPushToken)
+    .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+    .mockResolvedValue(true);
+  jest.mocked(getReceiptReminderPermission).mockResolvedValue('denied');
+  const stop = startReceiptReminders(jest.fn());
+  await flush();
+  const resume = async (permission: 'enabled' | 'denied') => {
+    jest.mocked(getReceiptReminderPermission).mockResolvedValue(permission);
+    listen.mock.lastCall![1]('active');
+    await flush();
+  };
+  await resume('enabled');
+  expect(registerPushToken).toHaveBeenCalledTimes(1);
+  await resume('denied');
+  finish(true);
+  await flush();
+  await resume('enabled');
   expect(registerPushToken).toHaveBeenCalledTimes(2);
   stop?.();
 });

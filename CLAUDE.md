@@ -33,11 +33,12 @@ The app is a single stack of routes in `app/`, with no tabs and no global screen
 Screens hand work to each other with `router.push` or `router.replace`; a receipt moves between them as a draft ID, never as a serialized receipt.
 
 - `index.tsx` mounts `camera.tsx` as a component (not a route) and only while the screen is focused, so the camera is released when you navigate away.
+  Both show nothing until the first-launch permission prompts are answered (`usePermissionRequestSettled`).
   A capture or library pick calls `prepareScan` (`utils/scan-request.ts`), which keeps the photo in memory and pushes `/loading` with an opaque `request` ID.
 - `loading.tsx` claims that request, copies the photo into a new Receipt Inbox draft with a fresh scan, and uploads it under the draft's scan ID.
   It treats only `isConnected === false` as offline; `null` counts as online on purpose.
   Offline, or when the upload fails, it returns to the inbox, where the photo uploads by itself later; if the draft could not be saved it shows an error on the camera screen instead.
-  After the backend accepts the photo (`202`) it shows "Reading receipt" with **Scan another**, and **Notify me when it’s ready** where push can arrive.
+  After the backend accepts the photo (`202`) it shows "Reading receipt" with **Scan another**, its only action; push needs no opt-in.
   It follows the draft as the sync loop saves answers into it, and `replace`s to `/receipt-details?draftId=` when the result arrives while it is focused.
   An `unreadable` scan offers a retake in place (the same draft, a new scan ID); a `failed` one offers **Try again** (the same photo, a new scan ID).
   A notification tap can put another screen on top of it, and `router` acts on the top screen, so it never navigates while covered.
@@ -66,12 +67,21 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
 - `utils/scan-notifications.ts` parses `scan-result` pushes, registers the Expo push token and dismisses one receipt's delivered notifications.
   Push is available only on iOS in Expo Go (`pushAvailable`); native builds set `enableRemoteNotifications: false` and have no FCM config.
 - `utils/receipt-reminder-lifecycle.ts` owns the notification handler for both reminders and scan results.
-  It hides a scan-result banner only while that receipt's loading screen is open, routes taps from a cold start and a running app through one lookup, and registers the push token on every launch once notifications are allowed.
+  It hides a scan-result banner only while that receipt's loading screen is open, and routes taps from a cold start and a running app through one lookup.
+  It registers the push token whenever notifications are allowed, however they were allowed: after the first-launch request answers, or on return to the app from Settings.
+  That happens once per launch, and again after notifications are turned off and on.
 
 Every request builds its headers with `apiHeaders()` in `utils/api.ts`: the optional `EXPO_PUBLIC_AUTH_TOKEN` as a Bearer token, `ngrok-skip-browser-warning`, and `X-Installation-Id`.
 The installation ID (`utils/installation.ts`) is a UUID stored once in the document directory, and the backend files this phone's scans and push token under it.
 
 ### Non-obvious invariants
+
+- **Permissions are asked once, on the first launch.**
+  `requestPermissionsOnce` (`utils/permissions.ts`), started by the root layout once navigation is ready, asks for the camera and then notifications, back to back, and only for what was never answered.
+  The notification half is `requestNotificationPermission` in `utils/receipt-reminders.ts`, which creates the Android channel first (Android 13+ needs it before its prompt) and writes the old `receipt-reminder-permission-requested` marker.
+  A `permissions-requested` file in the document directory records that both were answered, so it never runs again; an install from before it gets it once, and a launch killed with a prompt open asks again.
+  Nothing else may ask for a permission, and `tests/permissions.test.ts` fails on any other request call: the camera screen links to Settings, and **Pick from library** needs no permission.
+  In Maestro flows, `launchApp` sets the camera before the launch and the iOS driver answers the notification prompt from `permissions.all`; the home screen appears only once both are answered.
 
 - **Item cost is the line total.**
   `cost` from the API already includes quantity, so never multiply it by `quantity` when computing subtotals or splits.

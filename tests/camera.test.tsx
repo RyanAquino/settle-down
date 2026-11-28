@@ -1,8 +1,8 @@
-import { render, screen, userEvent } from '@testing-library/react-native';
+import { act, render, screen, userEvent } from '@testing-library/react-native';
 import { useCameraPermissions, type PermissionResponse } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
 import { router } from 'expo-router';
-import { AppState } from 'react-native';
+import { AppState, Linking } from 'react-native';
 import { pendingScan } from '@/utils/scan-request';
 import CameraScreen from '../app/camera';
 
@@ -10,6 +10,19 @@ import CameraScreen from '../app/camera';
 // retake an unreadable photo: there it hands every photo back, and offers Close.
 
 jest.mock('expo-camera', () => ({ useCameraPermissions: jest.fn() }));
+// The first-launch permission request, answered unless a test leaves it open.
+const mockLaunchRequest = { settled: true, listeners: new Set<() => void>() };
+jest.mock('@/utils/permissions', () => {
+  const { useSyncExternalStore } = jest.requireActual<typeof import('react')>('react');
+  const subscribe = (listener: () => void) => {
+    mockLaunchRequest.listeners.add(listener);
+    return () => mockLaunchRequest.listeners.delete(listener);
+  };
+  return {
+    usePermissionRequestSettled: () =>
+      useSyncExternalStore(subscribe, () => mockLaunchRequest.settled),
+  };
+});
 jest.mock('expo-image-picker', () => ({ launchImageLibraryAsync: jest.fn() }));
 jest.mock('expo-router', () => ({
   useFocusEffect: (effect: () => void) => {
@@ -45,16 +58,18 @@ jest.mock('@/components/camera-session', () => {
   };
 });
 
+const requestCamera = jest.fn();
 const permission = (granted: boolean | null) =>
   jest
     .mocked(useCameraPermissions)
     .mockReturnValue([
       granted === null ? null : ({ granted, canAskAgain: true } as PermissionResponse),
-      jest.fn(),
-      jest.fn(),
+      requestCamera,
+      jest.fn().mockResolvedValue({}),
     ]);
 
 beforeEach(() => {
+  mockLaunchRequest.settled = true;
   // The camera runs only while the app is active.
   AppState.currentState = 'active';
   permission(true);
@@ -112,4 +127,43 @@ test('the home screen scans each photo it takes or picks, with no Close', async 
     { photoUri: 'file:///picked.jpg', fromLibrary: true },
     { photoUri: 'file:///captured.jpg' },
   ]);
+});
+
+test('while the first-launch prompts are open, the camera reads no permission and shows nothing to press', async () => {
+  mockLaunchRequest.settled = false;
+  const onClose = jest.fn();
+  await render(<CameraScreen onPhoto={jest.fn()} onClose={onClose} />);
+  expect(useCameraPermissions).not.toHaveBeenCalled();
+  // Only a retake's Close, which the prompts cover anyway.
+  const close = screen.getByRole('button', { name: 'Close' });
+  expect(screen.getAllByRole('button')).toEqual([close]);
+  expect(screen.queryByText('Camera access')).toBeNull();
+  await userEvent.setup().press(close);
+  expect(onClose).toHaveBeenCalledTimes(1);
+
+  // Answered: the camera reads its permission now, so it never shows one from before the prompt.
+  await act(() => {
+    mockLaunchRequest.settled = true;
+    for (const listener of mockLaunchRequest.listeners) listener();
+  });
+  expect(useCameraPermissions).toHaveBeenCalled();
+  expect(screen.getByRole('button', { name: 'Take photo' })).toBeOnTheScreen();
+});
+
+test('without camera access the screen links to Settings and never asks, even where it could', async () => {
+  permission(false);
+  const openSettings = jest.spyOn(Linking, 'openSettings').mockResolvedValue(undefined);
+  const user = userEvent.setup();
+  await render(<CameraScreen />);
+  expect(screen.getByText('Camera access')).toBeOnTheScreen();
+  expect(screen.queryByText('Allow camera')).toBeNull();
+  await user.press(screen.getByRole('button', { name: 'Open settings' }));
+  expect(openSettings).toHaveBeenCalledTimes(1);
+  expect(requestCamera).not.toHaveBeenCalled();
+
+  // Library photos need no permission at all.
+  await user.press(screen.getByRole('button', { name: 'Pick from library' }));
+  expect(ImagePicker.launchImageLibraryAsync).toHaveBeenCalledTimes(1);
+  expect(router.push).toHaveBeenCalledTimes(1);
+  openSettings.mockRestore();
 });

@@ -5,10 +5,10 @@ import * as Notifications from 'expo-notifications';
 import { AppState, Platform } from 'react-native';
 import { createPhotoDraft, removeDraft, saveDraft } from '@/utils/receipt-inbox';
 import {
-  askForReceiptReminders,
   getReceiptReminderPermission,
   parseReceiptReminder,
   receiptReminderForPresentation,
+  requestNotificationPermission,
   scheduleVerificationReceiptReminder,
   syncReceiptReminders,
 } from '@/utils/receipt-reminders';
@@ -301,15 +301,18 @@ test('morning groups refresh on edits and removal; foreground delivery skips onl
   expect([...pending.keys()]).toEqual(['unrelated']);
 });
 
-test('concurrent saves prompt once, and a dismissal remembered on disk sends subsequent saves to settings', async () => {
+test('concurrent requests prompt once, after the Android channel, and a dismissal remembered on disk is never asked again', async () => {
   Platform.OS = 'android';
   setPermission('denied'); // SDK 58 reports this on a fresh Android 13+ installation.
   expect(await getReceiptReminderPermission()).toBe('undetermined');
-  await Promise.all([askForReceiptReminders(), askForReceiptReminders()]);
-  expect(Notifications.setNotificationChannelAsync).toHaveBeenCalled();
+  await Promise.all([requestNotificationPermission(), requestNotificationPermission()]);
+  // Android 13+ shows its prompt only once the app has a channel.
+  expect(
+    jest.mocked(Notifications.setNotificationChannelAsync).mock.invocationCallOrder[0],
+  ).toBeLessThan(jest.mocked(Notifications.requestPermissionsAsync).mock.invocationCallOrder[0]);
   expect(Notifications.requestPermissionsAsync).toHaveBeenCalledTimes(1);
   expect(await getReceiptReminderPermission()).toBe('denied');
-  await askForReceiptReminders();
+  await requestNotificationPermission();
   expect(Notifications.requestPermissionsAsync).toHaveBeenCalledTimes(1);
   setPermission('granted');
   expect(await getReceiptReminderPermission()).toBe('enabled');

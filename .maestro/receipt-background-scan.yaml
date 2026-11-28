@@ -3,7 +3,6 @@ name: Wait on a background scan and find its result in the inbox
 # Preset: scan-slow. The fixture scan reads until 15 s after the upload, so the
 # waiting screen outlasts the tap into it, which can take about 7 s while Maestro
 # waits for its animation. Under success the result replaces it after about 5 s.
-# Native builds cannot receive push, so the waiting screen never offers Notify me.
 ---
 - launchApp:
     permissions:
@@ -24,7 +23,6 @@ name: Wait on a background scan and find its result in the inbox
 - assertVisible: You can lock your phone or scan another
 - assertVisible:
     id: scan-another-receipt
-- assertNotVisible: Notify me.*
 - takeScreenshot: reading-receipt
 - extendedWaitUntil:
     visible: CI Receipt Shop
