@@ -133,10 +133,9 @@ Real OCR and real Settle Up integration are never exercised.
 
 ## Fixtures and evidence
 
-The fixture service implements the app's existing receipt, groups, members, and
-transaction endpoints. It supplies a fixed-date receipt with line totals (including
-one quantity-two item), JPY/TWD/HKD groups, and synthetic Alex/Sam members. Presets:
-`success`, `receipt-adjustments`, `receipt-review`, `missing-discount`, `upload-error`, `groups-error`, `no-groups`, `users-error`, `sync-error`, `out-of-order-members`.
+The fixture service implements the app's receipt, background scan, push token, groups, members, and transaction endpoints.
+It supplies a fixed-date receipt with line totals (including one quantity-two item), JPY/TWD/HKD groups, and synthetic Alex/Sam members.
+Presets: `success`, `missing-discount`, `receipt-adjustments`, `receipt-review`, `upload-error`, `scan-mismatch-once`, `scan-mismatch`, `scan-unreadable-once`, `scan-unreadable`, `scan-failed-once`, `scan-failed`, `scan-expired-once`, `scan-slow`, `groups-error`, `no-groups`, `users-error`, `out-of-order-members`, `sync-error`.
 
 The `receipt-adjustments` preset serves the six-item Sugi Pharmacy receipt as the
 backend returns it: two 15% item discounts, an 8% discount on the four items
@@ -156,12 +155,14 @@ The “Pinch to zoom” hint stays visible and the zoom buttons are absent. Use 
 flash firing in bright and dim light on a physical device.
 [Camera flash replay](../../.maestro/camera-flash-modes.yaml)
 
-For the receipt inbox offline case, use the `success` fixture and tap **Import offline photo**
-(`verify-import-offline`) on the camera screen. Pick the seeded photo. A `CI_E2E=1` build
-supplies a disconnected NetInfo result for that import only. Assert **You’re offline**,
-dismiss the alert, and assert **Scan receipt, Receipt photo** in the inbox. The import should reach the inbox without a prompt to save to Photos. No receipt upload
-should appear in the fixture requests until you open the queued photo. Tap it and assert
-the receipt details to verify recovery. The regular library button uses device connectivity.
+For the receipt inbox offline case, use the `success` fixture and tap **Import offline photo** (`verify-import-offline`) on the camera screen.
+Pick the seeded photo.
+A `CI_E2E=1` build supplies a disconnected NetInfo result for that import only.
+Assert **You’re offline**, dismiss the alert, and assert **Uploading, Receipt photo** in the inbox.
+The import should reach the inbox without a prompt to save to Photos.
+Verification builds keep that photo in the inbox until it is opened, so no receipt upload should appear in the fixture requests until you open the queued photo.
+Tap it and wait for the receipt details to verify recovery.
+The regular library button uses device connectivity.
 [Offline inbox replay](../../.maestro/receipt-inbox-offline.yaml) contains the Maestro assertions.
 
 To verify recovery when a capture cannot be saved, start with a fresh inbox and the
@@ -193,6 +194,42 @@ screenshots, replay JUnit/logs, agent/tool-call logs, backend requests, PR conte
 and tool versions. Build logs are a separate artifact. Missing evidence remains
 explicit. The full archive remains available alongside the inline previews.
 
+### Background receipt scans
+
+Builds with background scans upload each photo with `PUT /api/v1/receipts/scans/{scan_id}` and poll `GET` on the same path, as they do against the backend.
+The upload is multipart, with the photo in `file` and `captured_at` in ISO 8601 with a UTC offset, which every answer returns exactly as sent.
+Every scan and push token request needs an `X-Installation-Id` UUID header, and the scan ID must be a UUID; otherwise the fixture answers 422.
+Scans belong to the installation that uploaded them, so another installation's scan answers 404.
+
+An accepted scan answers 202 and stays `queued` for 1 s, then `processing` until 4 s after the upload, then ends with its preset's outcome.
+The app polls 2 s after the upload, then 1.5 times longer each time up to 10 s, so under every preset except `scan-slow` it picks up the outcome about 5 s after the 202 and the waiting screen usually lasts only that long.
+A tap that opens the waiting screen can take about 7 s while Maestro waits for its looping animation, so the screen is often gone before the next step runs.
+Any assertion or screenshot of **Reading receipt** or **Scan another** therefore needs `scan-slow`.
+`scan-slow` keeps a scan `processing` until 15 s after the upload, and the app picks up its result about 16 s after the upload, long enough to tap **Scan another** or open the inbox while it is still reading.
+Wait for a result with `extendedWaitUntil` and a timeout of up to 30000 ms.
+Tests pass `scanTimings` and `now` to `startFixtures` to step through these states without waiting.
+
+| Preset                                    | Scan outcome                                                                                                                    |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `receipt-review`                          | `needs_review` with the Sugi review receipt                                                                                     |
+| `scan-mismatch`, `scan-mismatch-once`     | `needs_review` with the CI receipt read as 410: every cost is 0 and the **Discounts & points** card reports 110 unaccounted for |
+| `scan-unreadable`, `scan-unreadable-once` | `unreadable`, with no receipt                                                                                                   |
+| `scan-failed`, `scan-failed-once`         | `failed`, with no receipt                                                                                                       |
+| `scan-expired-once`                       | The first scan answers 404 once processing ends, as an expired scan does                                                        |
+| `upload-error`                            | Every new upload answers 503 with `Retry-After: 30`                                                                             |
+| Every other preset                        | `ready` with the receipt `POST /receipt-items/` returns for it                                                                  |
+
+A `-once` preset applies its outcome to the first scan each installation uploads after a reset, and later scans end `ready` with the CI receipt.
+Replays, refused uploads and other installations do not count.
+A replay with the same photo answers 200 with the current state, and different bytes under a known ID answer 409.
+`DELETE` always answers 204 and leaves a tombstone, so later requests for that scan answer 410 until the next reset.
+`PUT /api/v1/receipts/push-token` checks `expo_push_token` against `^Expo(nent)?PushToken\[[^\]\s]+\]$` with a 255-character cap and answers 204, and so does `DELETE`.
+The fixture sends no push notification.
+Fixture requests record the installation ID, `captured_at` and the push token body, so a flow can check what the app sent.
+
+`POST /api/v1/receipts/receipt-items/` keeps serving older bundles with the same presets.
+There, `scan-unreadable` and `scan-failed` answer 500 (only for the first upload with their `-once` presets), `scan-mismatch` keeps its 410 receipt in the legacy shape, and `scan-expired-once` and `scan-slow` return the CI receipt.
+
 ### Receipt reminders
 
 Use the `success` fixture and a fresh simulator app installation for each flow.
@@ -221,13 +258,15 @@ search using the accessibility label `close` when present, and navigate through
   acknowledgement in the editor. With two receipts, check one grouped morning
   request, tap the grouped banner to open the inbox, and verify that only the
   other receipt is presented while editing. Discard one receipt and inspect the
-  remaining schedules. Long-press **Test reminder in 8 seconds** to capture the
+  remaining schedules. Long-press **Test reminder in 20 seconds** to capture the
   final receipt, discard it and press Home. The simulator schedules that captured
   notification on backgrounding. Tap its banner to check the stale-receipt
   message and empty schedule.
 - [Denied permission and missed reminders](../../.maestro/receipt-reminders-permission.yaml).
+  Deny notifications at the first-launch prompt (`all: deny` with the camera
+  allowed) and check **Turn on notifications** in the empty inbox.
   Leave a photo and save its split while permission is denied. Age the saved
-  split by two days, open Settings from **Enable reminders**, turn on the iOS
+  split by two days, open Settings from **Turn on notifications**, turn on the iOS
   **Allow Notifications** switch and resume the app. Check that neither missed
   request appears. Open the saved split and confirm its foreground reminder
   is suppressed. Add a fresh photo and verify that only its upcoming requests
@@ -235,8 +274,10 @@ search using the accessibility label `close` when present, and navigate through
 
 In a CI build, **Inspect reminder schedule** reads iOS’s pending notification
 requests. The time-zone rows resolve the stored calendar trigger in each named
-zone. **Test reminder in 8 seconds** sends a separate local notification through
-normal delivery and tap handling. **Move receipt to two days ago** updates the
+zone. **Test reminder in 20 seconds** sends a separate local notification through
+normal delivery and tap handling.
+The delay leaves a flow time to open a receipt first, since Maestro waits for the inbox to settle after each tap.
+**Move receipt to two days ago** updates the
 only draft’s saved date and morning deadline, which triggers normal scheduling.
 
 ### Inline screenshots and replay clips
@@ -300,6 +341,13 @@ Flows can set `launchApp.permissions.camera` to `allow` or `deny`, with an optio
 `deny`) targets only the app in the flow header. Alternate app IDs, other permission
 keys, empty maps, and arbitrary values remain forbidden.
 
+The app asks for the camera and then notifications as soon as a new installation opens, and never again.
+On iOS a permission prompt left open outlives the app.
+Simulator setup and `reset_scenario` therefore grant the camera with `simctl privacy` before they launch the app, which leaves only the notification prompt open.
+A flow's `launchApp` sets the camera as the flow asks, and Maestro answers the notification prompt from `permissions.all`: `allow` allows notifications and `deny` denies them.
+A first `launchApp` whose permissions name only the camera leaves that prompt open.
+The home screen stays empty until both prompts are answered.
+
 Maestro grants permissions on a default `launchApp`. A denial scenario must pass
 an explicit camera denial and must not accidentally grant access with a later
 default launch. Test Open settings, use its live Camera switch when available,
@@ -359,9 +407,10 @@ Simulator provisioning records each command stage and duration in
 headless: it does not launch the Simulator GUI or run in-device language/locale
 `defaults` writes. The pinned hosted image supplies English system UI, and flow
 assertions still require the expected text. This avoids optional service calls
-that stalled after boot in hosted evidence. It installs and launches the app
-before warming Maestro's cold XCTest driver, so hierarchy reads target the app
-instead of SpringBoard. Before app installation it tries to warm Photos and imports the fixture into the fresh library. The import remains required if the warm-up fails. Driver state and
+that stalled after boot in hosted evidence. It installs the app, grants it the
+camera and launches it before warming Maestro's cold XCTest driver, so hierarchy
+reads target the app, or the notification prompt it opens on its first launch,
+instead of the SpringBoard home screen. Before app installation it tries to warm Photos and imports the fixture into the fresh library. The import remains required if the warm-up fails. Driver state and
 internal debug logs are isolated under `setup-<attempt>-state/` in the evidence.
 Fixture control initializes before device creation, with a 30-second startup
 limit, so its first request does not compete with cold simulator services.
@@ -380,6 +429,7 @@ Permanent setup failures and app assertions are never retried. The setup budget
 is separate from the 25-minute exploration deadline. The first scenario reset reuses
 the runner's fresh install only while no flow has touched the app; later resets
 still reinstall it.
+A reinstalling reset stops and uninstalls the previous app before it resets the fixture, so a background scan poll from that app cannot land among the next scenario's requests.
 Every tool reports remaining time/calls. The adapter reserves two minutes for
 final submission, stops starting UI work that could consume that reserve, and
 keeps `submit_plan` available after exploration/call limits. Maestro MCP runs
