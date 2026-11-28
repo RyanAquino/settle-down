@@ -1,6 +1,8 @@
 appId: com.ryan.aquino.settledown
 name: Wait on a background scan and find its result in the inbox
-# Preset: success. The fixture scan is queued, then processing, for a few seconds.
+# Preset: scan-slow. The fixture scan reads until 15 s after the upload, so the
+# waiting screen outlasts the tap into it, which can take about 7 s while Maestro
+# waits for its animation. Under success the result replaces it after about 5 s.
 # Native builds cannot receive push, so the waiting screen never offers Notify me.
 ---
 - launchApp:
