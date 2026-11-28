@@ -54,6 +54,8 @@ Gitleaks scans committed history and redacts findings.
 
 Jest uses the Expo SDK 58 preset and RNTL 14. Read the installed RNTL documentation
 before changing component tests; rendering and interactions are asynchronous.
+`tests/support/jest-setup.ts` silences only expo-notifications' Expo Go push warning, which the preset triggers in every test file.
+Keep the test output free of other warnings.
 The receipt suite covers line-total arithmetic, tax, stable item identity,
 member/shared allocations, currencies, and invalid receipt input. Retry tests
 cover backoff and exhaustion. Component tests exercise receipt edits, assignments, sharing, inbox recovery, and submission outcomes.

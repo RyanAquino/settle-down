@@ -4,6 +4,7 @@ process.env.EXPO_PUBLIC_API_BASE_URL = 'https://test.invalid';
 module.exports = {
   preset: 'jest-expo',
   testMatch: ['<rootDir>/tests/**/*.test.[jt]s?(x)'],
+  setupFiles: ['<rootDir>/tests/support/jest-setup.ts'],
   clearMocks: true,
   collectCoverageFrom: ['utils/**/*.{ts,tsx}', 'components/**/*.{ts,tsx}', 'app/**/*.{ts,tsx}'],
   coverageReporters: ['text', 'lcov', 'json-summary'],
