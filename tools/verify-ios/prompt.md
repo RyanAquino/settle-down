@@ -129,6 +129,7 @@ Check the fixture requests for both uploads.
 Builds that upload through the background scan routes (PUT /api/v1/receipts/scans/{id} in fixture_requests) show the retake UI for scan-unreadable and recover with scan-unreadable-once instead.
 With scan-mismatch, those builds open the receipt details for review.
 get_context describes every scan preset and how long a scan reads.
+Under every preset except scan-slow the waiting screen usually lasts only about 5 s, so use scan-slow to inspect or assert Reading receipt or Scan another.
 On the pinned iOS picker the seeded photo has appeared as id PXGGridLayout-Info at index 0.
 Inspect the picker if that selector fails.
 

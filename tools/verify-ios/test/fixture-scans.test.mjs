@@ -309,6 +309,36 @@ test('scan-slow keeps reading long enough to leave the waiting screen', async (t
   );
 });
 
+// When the app polls a scan, in ms after its 202: utils/scan-sync.ts waits 2 s,
+// then 1.5 times longer each time, up to 10 s.
+function* appPolls() {
+  let at = 0;
+  for (let wait = 2000; ; wait = Math.min(wait * 1.5, 10_000)) yield (at += wait);
+}
+
+// When the app's poll first sees the scan's outcome, which is when the waiting
+// screen gives way to the result.
+async function outcomeSeenAt(fixtures, preset) {
+  await fixtures.reset(preset);
+  fixtures.at(0);
+  const id = randomUUID();
+  await answer(await fixtures.put(id), 202);
+  for (const at of appPolls()) {
+    fixtures.at(at);
+    const { status } = await answer(await fixtures.get(id), 200);
+    if (!['queued', 'processing'].includes(status)) return at;
+  }
+}
+
+test('the waiting screen lasts about 5 s, and about 16 s under scan-slow', async (t) => {
+  // The README and get_context state both windows. A Maestro tap into the waiting
+  // screen can take about 7 s while it waits for the animation, so flows that check
+  // that screen need scan-slow, and its result still fits a 30 s extendedWaitUntil.
+  const fixtures = await scanFixtures(t);
+  assert.equal(await outcomeSeenAt(fixtures, 'success'), 5000);
+  assert.equal(await outcomeSeenAt(fixtures, 'scan-slow'), 16_250);
+});
+
 test('upload-error refuses new scans with Retry-After and accepts nothing', async (t) => {
   const fixtures = await scanFixtures(t);
   await fixtures.reset('upload-error');
