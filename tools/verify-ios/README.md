@@ -264,9 +264,9 @@ search using the accessibility label `close` when present, and navigate through
   message and empty schedule.
 - [Denied permission and missed reminders](../../.maestro/receipt-reminders-permission.yaml).
   Deny notifications at the first-launch prompt (`all: deny` with the camera
-  allowed) and check **Enable reminders** in the empty inbox.
+  allowed) and check **Turn on notifications** in the empty inbox.
   Leave a photo and save its split while permission is denied. Age the saved
-  split by two days, open Settings from **Enable reminders**, turn on the iOS
+  split by two days, open Settings from **Turn on notifications**, turn on the iOS
   **Allow Notifications** switch and resume the app. Check that neither missed
   request appears. Open the saved split and confirm its foreground reminder
   is suppressed. Add a fresh photo and verify that only its upcoming requests
