@@ -42,19 +42,25 @@ jest.mock('@/components/camera-session', () => {
     CameraSession: ({
       onCapture,
       onPickFromLibrary,
+      live = true,
     }: {
       onCapture: (uri: string) => void;
       onPickFromLibrary: () => Promise<void>;
-    }) => (
-      <View>
-        <Pressable accessibilityRole="button" onPress={() => onCapture('file:///captured.jpg')}>
-          <Text>Take photo</Text>
-        </Pressable>
-        <Pressable accessibilityRole="button" onPress={() => void onPickFromLibrary()}>
-          <Text>Library</Text>
-        </Pressable>
-      </View>
-    ),
+      live?: boolean;
+    }) =>
+      // Its own tests cover the idle controls; here they stand for the screen behind.
+      !live ? (
+        <Text>Camera controls</Text>
+      ) : (
+        <View>
+          <Pressable accessibilityRole="button" onPress={() => onCapture('file:///captured.jpg')}>
+            <Text>Take photo</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={() => void onPickFromLibrary()}>
+            <Text>Library</Text>
+          </Pressable>
+        </View>
+      ),
   };
 });
 
@@ -107,6 +113,7 @@ test('a retake can close the camera while its permission is still loading', asyn
   permission(null);
   const onClose = jest.fn();
   await render(<CameraScreen onPhoto={jest.fn()} onClose={onClose} />);
+  expect(screen.getByText('Camera controls')).toBeOnTheScreen();
   await userEvent.setup().press(screen.getByRole('button', { name: 'Close' }));
   expect(onClose).toHaveBeenCalledTimes(1);
 });
@@ -134,6 +141,8 @@ test('while the first-launch prompts are open, the camera reads no permission an
   const onClose = jest.fn();
   await render(<CameraScreen onPhoto={jest.fn()} onClose={onClose} />);
   expect(useCameraPermissions).not.toHaveBeenCalled();
+  // Its controls show behind the prompts, idle, so answering them moves nothing.
+  expect(screen.getByText('Camera controls')).toBeOnTheScreen();
   // Only a retake's Close, which the prompts cover anyway.
   const close = screen.getByRole('button', { name: 'Close' });
   expect(screen.getAllByRole('button')).toEqual([close]);

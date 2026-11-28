@@ -33,7 +33,7 @@ The app is a single stack of routes in `app/`, with no tabs and no global screen
 Screens hand work to each other with `router.push` or `router.replace`; a receipt moves between them as a draft ID, never as a serialized receipt.
 
 - `index.tsx` mounts `camera.tsx` as a component (not a route) and only while the screen is focused, so the camera is released when you navigate away.
-  Both show nothing until the first-launch permission prompts are answered (`usePermissionRequestSettled`).
+  Behind the first-launch permission prompts both show their controls idle, with no camera and nothing to press or focus, until the prompts are answered (`usePermissionRequestSettled`); answering them only brings the camera feed in.
   A capture or library pick calls `prepareScan` (`utils/scan-request.ts`), which keeps the photo in memory and pushes `/loading` with an opaque `request` ID.
 - `loading.tsx` claims that request, copies the photo into a new Receipt Inbox draft with a fresh scan, and uploads it under the draft's scan ID.
   It treats only `isConnected === false` as offline; `null` counts as online on purpose.
@@ -83,7 +83,7 @@ The installation ID (`utils/installation.ts`) is a UUID stored once in the docum
   The notification half is `requestNotificationPermission` in `utils/receipt-reminders.ts`, which creates the Android channel first (Android 13+ needs it before its prompt) and writes the old `receipt-reminder-permission-requested` marker.
   A `permissions-requested` file in the document directory records that both were answered, so it never runs again; an install from before it gets it once, and a launch killed with a prompt open asks again.
   Nothing else may ask for a permission, and `tests/permissions.test.ts` fails on any other request call: the camera screen links to Settings, and **Pick from library** needs no permission.
-  In Maestro flows, `launchApp` sets the camera before the launch and the iOS driver answers the notification prompt from `permissions.all`; the home screen appears only once both are answered.
+  In Maestro flows, `launchApp` sets the camera before the launch and the iOS driver answers the notification prompt from `permissions.all`; the home screen's controls can be found and pressed only once both are answered.
 
 - **Item cost is the line total.**
   `cost` from the API already includes quantity, so never multiply it by `quantity` when computing subtotals or splits.

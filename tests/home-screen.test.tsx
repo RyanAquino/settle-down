@@ -32,10 +32,14 @@ jest.mock('../app/camera', () => {
   return { __esModule: true, default: () => <Text>Camera</Text> };
 });
 
-test('the home screen waits for the first-launch prompts, so nothing behind them can be pressed', async () => {
+test('the home screen shows behind the first-launch prompts, with nothing to press or focus', async () => {
   await render(<HomeScreen />);
-  expect(screen.queryByText('Camera')).toBeNull();
+  // The camera and the Inbox button are laid out already, so answering moves nothing.
+  expect(screen.getByText('Camera', { includeHiddenElements: true })).toBeTruthy();
+  expect(screen.getByText('Inbox', { includeHiddenElements: true })).toBeTruthy();
   expect(screen.queryAllByRole('button')).toEqual([]);
+  const root = screen.getByText('Camera', { includeHiddenElements: true }).parent;
+  expect(root).toHaveProp('pointerEvents', 'none');
 
   await act(() => {
     mockLaunchRequest.settled = true;

@@ -18,16 +18,21 @@ type CameraProps = {
   onClose?: () => void;
 };
 
+const noLibrary = () => Promise.resolve();
+const noCapture = () => {};
+
 // The home screen scans each photo it takes. A screen retaking a photo passes
 // `onPhoto` to receive it instead, and `onClose` to offer a way back.
 export default function CameraScreen(props: CameraProps) {
   // On the first launch the permission prompts cover this screen. It waits for their
   // answers, so nothing behind them can be pressed and the camera never shows a
-  // permission read before the camera prompt was answered.
+  // permission read before the camera prompt was answered. Its controls show behind
+  // the prompts, so answering them brings in only the camera feed.
   const settled = usePermissionRequestSettled();
   if (!settled) {
     return (
       <View style={styles.container}>
+        <CameraSession live={false} onPickFromLibrary={noLibrary} onCapture={noCapture} />
         {props.onClose && <CloseButton onClose={props.onClose} />}
       </View>
     );
@@ -98,9 +103,7 @@ function ReceiptCamera({ onPhoto = scanPhoto, onClose }: CameraProps) {
 
   const close = onClose ? <CloseButton onClose={onClose} /> : null;
 
-  if (!permission) return <View style={styles.container}>{close}</View>;
-
-  if (!permission.granted) {
+  if (permission && !permission.granted) {
     return (
       <View style={[styles.container, styles.permissionWrap]}>
         {close}
@@ -135,14 +138,17 @@ function ReceiptCamera({ onPhoto = scanPhoto, onClose }: CameraProps) {
     );
   }
 
+  // The controls stay while the permission loads or the screen is away, so only the
+  // feed comes and goes. A new key gives every return a fresh session.
+  const live = permission?.granted === true && isFocused && appState === 'active';
   return (
     <View style={styles.container}>
-      {isFocused && appState === 'active' && (
-        <CameraSession
-          onPickFromLibrary={pickFromLibrary}
-          onCapture={(photoUri) => onPhoto(photoUri, false)}
-        />
-      )}
+      <CameraSession
+        key={live ? 'live' : 'idle'}
+        live={live}
+        onPickFromLibrary={pickFromLibrary}
+        onCapture={(photoUri) => onPhoto(photoUri, false)}
+      />
       {close}
     </View>
   );
