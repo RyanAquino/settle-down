@@ -48,28 +48,21 @@ export async function getReceiptReminderPermission(): Promise<
 }
 
 // Shows the notification prompt if this install was never asked. Only the
-// first-launch request (utils/permissions.ts) calls it; nothing else prompts.
-let prompt: Promise<void> | null = null;
-export function requestNotificationPermission(): Promise<void> {
-  if (!native()) return Promise.resolve();
-  if (!prompt) {
-    prompt = (async () => {
-      const permission = await getReceiptReminderPermission();
-      if (permission !== 'undetermined') {
-        if (permission === 'enabled' && !promptMarker().exists) promptMarker().writeSync('1');
-        return;
-      }
-      // Android 13+ needs a channel before the runtime permission dialog can appear.
-      await createChannel();
-      await Notifications.requestPermissionsAsync({
-        ios: { allowAlert: true, allowSound: true, allowBadge: false },
-      });
-      promptMarker().writeSync('1');
-    })().finally(() => {
-      prompt = null;
-    });
+// first-launch request (utils/permissions.ts), which runs once per launch, calls
+// it; nothing else prompts.
+export async function requestNotificationPermission() {
+  if (!native()) return;
+  const permission = await getReceiptReminderPermission();
+  if (permission !== 'undetermined') {
+    if (permission === 'enabled' && !promptMarker().exists) promptMarker().writeSync('1');
+    return;
   }
-  return prompt;
+  // Android 13+ needs a channel before the runtime permission dialog can appear.
+  await createChannel();
+  await Notifications.requestPermissionsAsync({
+    ios: { allowAlert: true, allowSound: true, allowBadge: false },
+  });
+  promptMarker().writeSync('1');
 }
 
 const payload = z.object({ type: z.literal('receipt-reminder'), draftIds: z.string() });

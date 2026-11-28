@@ -301,11 +301,11 @@ test('morning groups refresh on edits and removal; foreground delivery skips onl
   expect([...pending.keys()]).toEqual(['unrelated']);
 });
 
-test('concurrent requests prompt once, after the Android channel, and a dismissal remembered on disk is never asked again', async () => {
+test('the request prompts after the Android channel, and a dismissal remembered on disk is never asked again', async () => {
   Platform.OS = 'android';
   setPermission('denied'); // SDK 58 reports this on a fresh Android 13+ installation.
   expect(await getReceiptReminderPermission()).toBe('undetermined');
-  await Promise.all([requestNotificationPermission(), requestNotificationPermission()]);
+  await requestNotificationPermission();
   // Android 13+ shows its prompt only once the app has a channel.
   expect(
     jest.mocked(Notifications.setNotificationChannelAsync).mock.invocationCallOrder[0],
