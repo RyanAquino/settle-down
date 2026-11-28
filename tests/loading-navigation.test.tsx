@@ -10,8 +10,18 @@ import { uuid } from 'expo';
 import { randomUUID } from 'node:crypto';
 import NetInfo from '@react-native-community/netinfo';
 import { Alert, Text } from 'react-native';
-import { createPhotoDraft, listDrafts, removeDraft, saveDraft } from '@/utils/receipt-inbox';
-import { getReminderPermissionSnapshot } from '@/utils/receipt-reminder-lifecycle';
+import {
+  createPhotoDraft,
+  listDrafts,
+  readDraft,
+  removeDraft,
+  saveDraft,
+} from '@/utils/receipt-inbox';
+import { receiptSchema } from '@/utils/receipt';
+import {
+  getReminderPermissionSnapshot,
+  setScanWaitingScreen,
+} from '@/utils/receipt-reminder-lifecycle';
 import { pushAvailable } from '@/utils/scan-notifications';
 import { prepareScan } from '@/utils/scan-request';
 import { uploadScan, type UploadOutcome } from '@/utils/scan-sync';
@@ -53,6 +63,17 @@ jest.mock('../app/camera', () => {
   const { Text } = jest.requireActual<typeof import('react-native')>('react-native');
   return { __esModule: true, default: () => <Text>Camera</Text> };
 });
+
+const receipt = {
+  receipt_items: [
+    { english_name: 'Tea', japanese_name: 'お茶', item_order: 1, cost: 100, quantity: 1 },
+  ],
+  en_shop_name: 'Shop',
+  jp_shop_name: '店',
+  tax_percentage: 0,
+  total_amount: 100,
+  receipt_date: '2026-11-16T00:00:00Z',
+};
 
 function Details() {
   const { draftId } = useLocalSearchParams();
@@ -195,6 +216,26 @@ test('a saved photo whose upload fails under another receipt goes back to the in
     'Couldn’t upload receipt',
     'Your receipt is saved in your inbox and will be scanned automatically.',
   );
+});
+
+test('a result that arrives under another receipt opens once its waiting screen is back', async () => {
+  const stopWaiting = jest.fn();
+  jest.mocked(setScanWaitingScreen).mockReturnValueOnce(stopWaiting);
+  const draft = await waitOnNewPhoto();
+  await act(() => saveDraft({ ...draft, scan: { ...draft.scan!, status: 'queued' } }));
+  expect(screen.getByText('Reading receipt')).toBeOnTheScreen();
+  expect(setScanWaitingScreen).toHaveBeenCalledWith(draft.id);
+  // A tap on another receipt's push opens it, and this receipt's push may show again.
+  await openOtherReceipt();
+  expect(stopWaiting).toHaveBeenCalledTimes(1);
+
+  await act(() => saveDraft({ ...readDraft(draft.id)!, receipt: receiptSchema.parse(receipt) }));
+  expect(history()).toEqual(['index', 'loading', 'receipt-details']);
+  expect(screen.getByText('Details other')).toBeOnTheScreen();
+
+  await act(() => router.back());
+  await waitFor(() => expect(screen.getByText(`Details ${draft.id}`)).toBeOnTheScreen());
+  expect(history()).toEqual(['index', 'receipt-details']);
 });
 
 test('a photo that went up while another screen covered its failed upload stays to be read', async () => {
