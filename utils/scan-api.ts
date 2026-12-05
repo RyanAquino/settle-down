@@ -35,11 +35,19 @@ const defaultRetryAfter = 10_000;
 
 // Photos upload at full quality, often 5 to 12 MB, and an upload cannot resume.
 // A fixed limit would cut a large photo on a slow uplink off at the same point on
-// every try, so the limit grows with the photo: enough for about 0.5 Mbps, plus
-// time for the answer, and never less than a minute.
+// every try, so the limit grows with the photo: the time to send it at about
+// 0.5 Mbps, plus the time the backend may then take to answer.
 const slowestUplink = 64 * 1024;
+// The backend has the photo only once all of it is sent, and answers after hosting it
+// on Cloudinary and storing and queuing the scan. At its slowest the hosting takes 50
+// seconds (four connection tries of 5 seconds, then one read of up to 30: its
+// CLOUDINARY_CONNECT_TIMEOUT and UPSTREAM_HTTP_TIMEOUT) and a Redis or broker call
+// that times out 5 more, which leaves 5 for the answer to travel. A shorter wait gives
+// up on a photo the backend holds in full: its 503 and Retry-After never arrive, and
+// the whole photo is sent again after a backoff of seconds.
+const uploadAnswerTime = 60_000;
 const uploadTimeout = (photo: File) =>
-  Math.max(60_000, requestTimeout + Math.ceil((photo.size / slowestUplink) * 1000));
+  uploadAnswerTime + Math.ceil((photo.size / slowestUplink) * 1000);
 
 const scanUrl = (scanId: string) =>
   `${apiBaseUrl}/api/v1/receipts/scans/${encodeURIComponent(scanId)}`;

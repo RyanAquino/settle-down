@@ -233,7 +233,7 @@ test('an answer that arrives in time leaves no time limit running', async () => 
 
 test('a large photo gets as long as a slow uplink needs before its upload gives up', async () => {
   jest.useFakeTimers();
-  // A full-quality 8 MiB photo needs 128 seconds at 64 KiB a second, plus 15 for the answer.
+  // A full-quality 8 MiB photo needs 128 seconds at 64 KiB a second, plus 60 for the answer.
   jest.spyOn(File.prototype, 'size', 'get').mockReturnValue(8 * 1024 * 1024);
   let aborted = false;
   jest.spyOn(globalThis, 'fetch').mockImplementation(
@@ -246,10 +246,33 @@ test('a large photo gets as long as a slow uplink needs before its upload gives 
       }),
   );
   const upload = putScan(scanId, 'file:///inbox/photo.jpg', capturedAt);
-  await jest.advanceTimersByTimeAsync(142_999);
+  await jest.advanceTimersByTimeAsync(187_999);
   expect(aborted).toBe(false);
   await jest.advanceTimersByTimeAsync(1);
   expect(await upload).toEqual({ kind: 'error' });
+});
+
+// The backend has the photo only once the phone has sent all of it, which takes a
+// 6 MiB photo 96 seconds at 64 KiB a second, and answers after hosting it.
+test.each([
+  ['could not reach Cloudinary in four tries of 5 seconds', 20],
+  ['then waited 30 seconds for Cloudinary to answer', 50],
+  ['then waited 5 more for Redis', 55],
+])('a slow upload still gets the 503 of a backend that %s', async (_, seconds) => {
+  jest.useFakeTimers();
+  jest.spyOn(File.prototype, 'size', 'get').mockReturnValue(6 * 1024 * 1024);
+  const answered = (96 + seconds) * 1000;
+  jest.spyOn(globalThis, 'fetch').mockImplementation(
+    (_url, init) =>
+      new Promise((resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        setTimeout(() => resolve(answer(503, null, { 'Retry-After': '30' })), answered);
+      }),
+  );
+  const upload = putScan(scanId, 'file:///inbox/photo.jpg', capturedAt);
+  await jest.advanceTimersByTimeAsync(answered);
+  // Told to wait, the app sends the photo again after 30 seconds, not after 2.
+  expect(await upload).toEqual({ kind: 'busy', retryAfterMs: 30_000 });
 });
 
 test('network failures and refusals leave deletes and tokens for later', async () => {
