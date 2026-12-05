@@ -206,6 +206,37 @@ test('the tax inside a tax-included total is what the receipt printed, at the sc
   expect(includedTax(mixed, 8, 'JPY')).toBe(50);
 });
 
+// The Sugi Pharmacy receipt: a line for each rate, then 内消費税等 with the tax of both.
+const sugi = { ...lawson, tax_percentage: 10, total_amount: 5809 };
+const eachRate = [
+  { rate: 8, taxable_amount: 236, tax_amount: 17 },
+  { rate: 10, taxable_amount: 5573, tax_amount: 506 },
+];
+const bothRates = { rate: null, taxable_amount: null, tax_amount: 523 };
+
+test('a tax total printed beside the lines for each rate is not added to them', () => {
+  expect(includedTax({ ...sugi, tax_lines: [...eachRate, bothRates] }, 10, 'JPY')).toBe(523);
+  expect(includedTax({ ...sugi, tax_lines: [bothRates, ...eachRate] }, 10, 'JPY')).toBe(523);
+  // A 0% line has no tax to print, so the lines are complete without one.
+  const zeroRated = [
+    { rate: 0, taxable_amount: 5, tax_amount: null },
+    { rate: 20, taxable_amount: 12, tax_amount: 2 },
+    { rate: null, taxable_amount: null, tax_amount: 2 },
+  ];
+  const vat = { ...lawson, tax_percentage: 20, total_amount: 17, decimal_places: 2 };
+  expect(includedTax({ ...vat, tax_lines: zeroRated }, 20, 'GBP')).toBe(2);
+});
+
+test('when a rate does not print its tax, the tax is the one printed for all of them', () => {
+  const bases = eachRate.map((line) => ({ ...line, tax_amount: null }));
+  expect(includedTax({ ...sugi, tax_lines: [...bases, bothRates] }, 10, 'JPY')).toBe(523);
+  expect(includedTax({ ...sugi, tax_lines: [eachRate[0], bases[1], bothRates] }, 10, 'JPY')).toBe(
+    523,
+  );
+  // With no total either, one rate's 17 is not the receipt's tax: 5809 × 10 / 110 = 528.
+  expect(includedTax({ ...sugi, tax_lines: [eachRate[0], bases[1]] }, 10, 'JPY')).toBe(528);
+});
+
 test('without printed tax, or at an edited rate, the included tax is what the rate implies', () => {
   // 620 × 8 / 108 = 45.9, in whole yen.
   expect(includedTax({ ...lawson, tax_lines: [] }, 8, 'JPY')).toBe(46);

@@ -165,6 +165,8 @@ test('a reconciled receipt lists each line, marking the ones a person should che
   expect(card.queryByTestId('receipt-adjustments-notice')).toBeNull();
   expect(screen.getByTestId('item-cost-1')).toHaveDisplayValue('837');
   expect(screen.getByText('Tax included')).toBeOnTheScreen();
+  // The 523 the receipt prints as its tax, not that line added to the two it totals.
+  expect(screen.getByTestId('receipt-tax-amount')).toHaveTextContent('incl. ¥523');
 });
 
 test('a correction the server cannot apply keeps the edit, explains why and can be retried', async () => {

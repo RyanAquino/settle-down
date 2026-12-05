@@ -228,18 +228,33 @@ export function secondaryName(primary: string, original: string): string | undef
     : undefined;
 }
 
-// The tax already inside a total that includes it: the printed tax lines while the
-// rate is the scanned one, otherwise the share that rate implies, in whole minor
+// The tax a receipt prints for its whole total, or null when it prints none.
+// The backend returns one entry per printed tax line. A line without a rate beside
+// the lines for each rate (内消費税等) is their total, never more tax, and the backend
+// counts only the lines with a rate whenever one is printed (`_reading` in its
+// receipts/allocation.py). So the tax is each rate's own when every rate prints
+// it, and otherwise the tax printed without a rate.
+function printedTax(lines: NonNullable<ReceiptData['tax_lines']>) {
+  const eachRate = lines.filter(({ rate }) => rate !== null);
+  // A 0% line has no tax to print.
+  const complete =
+    eachRate.length > 0 &&
+    eachRate.every(({ rate, tax_amount }) => rate === 0 || tax_amount !== null);
+  const printed = (complete ? eachRate : lines.filter(({ rate }) => rate === null)).flatMap(
+    ({ tax_amount }) => (tax_amount === null ? [] : [tax_amount]),
+  );
+  return printed.length > 0 ? printed.reduce((sum, amount) => sum + amount, 0) : null;
+}
+
+// The tax already inside a total that includes it: the tax the receipt prints while
+// the rate is the scanned one, otherwise the share that rate implies, in whole minor
 // units. Null when there is no rate or no total to take it from.
 export function includedTax(receipt: ReceiptData, taxPercentage: number, currency: string | null) {
   const total = receipt.total_amount;
   if (!(taxPercentage > 0) || !(total > 0)) return null;
-  const printed = (receipt.tax_lines ?? []).flatMap(({ tax_amount }) =>
-    tax_amount === null ? [] : [tax_amount],
-  );
-  if (printed.length > 0 && taxPercentage === receipt.tax_percentage) {
-    return printed.reduce((sum, amount) => sum + amount, 0);
-  }
+  const printed =
+    taxPercentage === receipt.tax_percentage ? printedTax(receipt.tax_lines ?? []) : null;
+  if (printed !== null) return printed;
   const scale = 10 ** (receipt.decimal_places ?? moneyDigits(currency));
   // The total in whole minor units first: 4.06 × 100 is 405.99999999999994, which
   // would round a tax of exactly half a cent down instead of up.
