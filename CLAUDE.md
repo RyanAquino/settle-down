@@ -55,7 +55,7 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   It uses `useLeaveWhenReopened` too, so a receipt never has two details screens in the history, each editing and able to submit it.
   It fetches groups, then the selected group's users, lets the user edit costs, tax and date, and POSTs `/api/v1/settle-up/transactions/`.
   All three go through `apiRequest`, so none waits without end: a list is given up on after 15 seconds and asked for again, and the transaction after 130, which reports it as unconfirmed like a lost answer (the backend may make four calls of up to 30 seconds to Settle Up before it answers).
-  It has its own `retryApiCall` helper.
+  The lists are asked for again by `retryApiCall` (`utils/retry.ts`); the transaction is sent once, since nothing stops a second one from being created.
 
 ### Background scans
 
