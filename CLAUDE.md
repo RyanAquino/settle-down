@@ -48,6 +48,8 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   A draft submitted or discarded on another screen takes this one out of the history (a `POP` dispatched from its own navigation), or, while it is on top, replaces it with the inbox and its "already submitted or discarded" notice.
   It leaves the history the same way once its receipt's details open above it, from a tap or from the inbox a tap led to (`useLeaveWhenReopened`): back on top it would open that result a second time.
 - `inbox.tsx` lists drafts with their scan status (`draftStatus`) and refreshes on every inbox change.
+  A photo not uploaded yet reads Uploading or Waiting to upload, which no draft records: the sync loop's `uploadWaiting` says which, and the screen subscribes to `subscribeToUploadWaits` and hands the value to its list as `extraData`.
+  `tests/inbox-upload-waits.test.tsx` runs the real screen over the real loop through a failed upload, its retry and a `Retry-After` that ends, so a change to either side that leaves the label stale fails there.
 - `receipt-details.tsx` is the large screen (~1700 lines).
   It opens a saved draft (`draftId`), or inline mock data when `useMockData=true`.
   It uses `useLeaveWhenReopened` too, so a receipt never has two details screens in the history, each editing and able to submit it.
@@ -65,7 +67,7 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   A `404`, `409` or `410` says something about a scan only when it is the backend's own, which its `detail` body shows: every backend refusal carries one.
   A host with no app behind the URL, an offline tunnel and a backend from before the scan routes answer `404` too, and those are an `error` to try again, never a reason to give a photo a new scan ID or to drop a pending delete.
   Every scan request goes through `apiRequest` (`utils/api.ts`), whose time limit covers the whole exchange, the answer's body included, and cancels the request when it is up.
-  `fetch` resolves at the response headers and Android's HTTP client has no timeout of its own, so a limit that ended at the headers left a stalled body holding the single-flight loop until the app was restarted.
+  `fetch` resolves at the response headers and Android's HTTP client has no timeout of its own, so a limit that ends at the headers lets a stalled body hold its lane of the sync loop until the app is restarted.
   An upload cannot resume, so its time limit grows with the photo's size instead of cutting a large photo off at the same point on every try: the time to send it at about 0.5 Mbps, plus a minute for the backend's answer (`uploadAnswerTime`).
   That minute comes from the backend, which has the photo only once all of it is sent and answers after hosting it: 50 seconds for Cloudinary at its slowest (four connection tries of 5 seconds, its `CLOUDINARY_CONNECT_TIMEOUT`, then one read of up to 30, its `UPSTREAM_HTTP_TIMEOUT`), 5 for a Redis or broker call that times out, and 5 for the answer to travel.
   If the backend raises either timeout, raise `uploadAnswerTime` with it: a phone that gives up sooner never sees the `503` and its `Retry-After`, and sends the whole photo again after a backoff of seconds.
