@@ -3,6 +3,8 @@ import { isRunningInExpoGo } from 'expo';
 import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
 import type { Href } from 'expo-router';
+import NetInfo from '@react-native-community/netinfo';
+import { apiBaseUrl } from '@/utils/api';
 import { observeReminderPresentation } from '@/utils/verify-reminder-presentation';
 import { listDrafts, readDraft, subscribeToInbox } from '@/utils/receipt-inbox';
 import { subscribeToPermissionRequest } from '@/utils/permissions';
@@ -29,6 +31,13 @@ let permission: Permission = 'undetermined';
 let focused: { id: string } | null = null;
 let pushRegistered = false;
 let registering: Promise<void> | null = null;
+// The wait before a failed registration is tried again: 5 seconds, which is the
+// Retry-After of the backend's 503, then twice as long each time, up to 5 minutes.
+const firstRetry = 5000;
+const lastRetry = 5 * 60_000;
+let failedRegistrations = 0;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let offline = false;
 const listeners = new Set<() => void>();
 
 export function subscribeReminderPermission(listener: () => void) {
@@ -49,19 +58,44 @@ export function setActiveReceiptDraft(id: string) {
   };
 }
 
+function cancelRetry() {
+  if (retryTimer) clearTimeout(retryTimer);
+  retryTimer = null;
+}
+
 // Registers the push token whenever notifications are allowed, however they were
 // allowed (the first-launch prompt or Settings): once per launch, and again after
 // they are turned off and on. A scan finished while the app is away can then say so.
-function registerForScanResults() {
-  if (pushRegistered || registering || permission !== 'enabled' || !pushAvailable()) return;
+// It never asks for the permission, and a build without a backend registers nowhere.
+// `afresh` is a launch, a return to the app, an answered prompt or a reconnect: any of
+// them registers now, whatever wait was running, and starts the waits over.
+function registerForScanResults(afresh: boolean) {
+  if (pushRegistered || registering || offline || permission !== 'enabled') return;
+  if (!apiBaseUrl || !pushAvailable()) return;
+  cancelRetry();
+  if (afresh) failedRegistrations = 0;
   registering = registerPushToken()
     .then((registered) => {
       // Turned off meanwhile: register again once they are back on.
       pushRegistered = registered && permission === 'enabled';
+      if (!registered) retryRegistration();
     })
     .finally(() => {
       registering = null;
     });
+}
+
+// Until the server has the token, every scan it finishes ends without a push, so a
+// registration that failed (no network, a timeout, a 503) is tried again by itself.
+// Offline or in the background it waits instead: the way back registers at once.
+function retryRegistration() {
+  if (offline || AppState.currentState === 'background') return;
+  const wait = Math.min(firstRetry * 2 ** failedRegistrations, lastRetry);
+  failedRegistrations++;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    registerForScanResults(false);
+  }, wait);
 }
 
 async function refreshPermission() {
@@ -71,7 +105,7 @@ async function refreshPermission() {
     if (next !== 'enabled') pushRegistered = false;
     for (const listener of listeners) listener();
   }
-  registerForScanResults();
+  registerForScanResults(true);
 }
 
 function reportReminderError(error: unknown) {
@@ -168,9 +202,17 @@ export function startReceiptReminders(router: TapRouter) {
     synchronize();
   }
   const state = AppState.addEventListener('change', (next) => {
+    if (next === 'background') cancelRetry();
     if (next !== 'active') return;
     resume();
     dismissScanOnScreen();
+  });
+  // Only an explicit false is offline, as for uploads.
+  const network = NetInfo.addEventListener(({ isConnected }) => {
+    const wasOffline = offline;
+    offline = isConnected === false;
+    if (offline) cancelRetry();
+    else if (wasOffline) registerForScanResults(true);
   });
   // The first-launch request has its answers, which may have allowed notifications.
   const answered = subscribeToPermissionRequest(resume);
@@ -242,6 +284,9 @@ export function startReceiptReminders(router: TapRouter) {
   return () => {
     taps.remove();
     state.remove();
+    network();
+    cancelRetry();
+    offline = false;
     answered();
     unsubscribe();
     Notifications.setNotificationHandler(null);

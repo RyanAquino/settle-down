@@ -48,6 +48,7 @@ In Expo Go the permissions belong to Expo Go, so a device where Expo Go already 
 
 In Expo Go on iOS, the backend sends a push when a scan finishes, with no opt-in.
 Whenever notifications are allowed, at the first-launch prompt or later in Settings, the app registers its push token with the backend, and it registers again on every launch.
+A registration that does not reach the backend is tried again by itself while the app is open, and at once when the phone is back online.
 Tapping the push opens the receipt, the camera to retake an unreadable photo, or a new scan of one that failed.
 Native builds and Android pick results up when the app opens instead, because they cannot receive push.
 

@@ -47,7 +47,7 @@ Run `npm start` for the Expo dev server, or `npm run ios` / `npm run android` fo
 - Build request headers with `apiHeaders()` in `utils/api.ts`, which adds the bearer token, the ngrok header and `X-Installation-Id`.
   Send backend requests with `apiRequest()` from the same file: its time limit covers the answer's body too, so an answer that stalls after its headers cannot hold the sync loop or a screen.
   Remote push reaches only Expo Go on iOS (`pushAvailable()`).
-  It needs no opt-in: the push token registers by itself whenever notifications are allowed.
+  It needs no opt-in: the push token registers by itself whenever notifications are allowed, and a registration that fails is tried again by itself until the backend has the token.
 - The first launch asks for every permission at once, camera then notifications, back to back (`utils/permissions.ts`).
   Never add another permission prompt anywhere; without access, link to Settings.
   `tests/permissions.test.ts` fails on any other permission request in `app/`, `components/` or `utils/`.

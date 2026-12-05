@@ -93,6 +93,9 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   A tap pushes its receipt over whatever is on screen, so Back returns there, and navigates only when that receipt is already the one on screen: `router.navigate` reuses any top screen of the same route, which would turn another receipt's screen into this one's.
   It registers the push token whenever notifications are allowed, however they were allowed: after the first-launch request answers, or on return to the app from Settings.
   That happens once per launch, and again after notifications are turned off and on.
+  A registration that fails (no network, a timeout, a `503`) is tried again by itself, since the server sends no push while it has no token: after 5 seconds, then twice as long each time up to 5 minutes, and at once when the phone is back online or the app comes forward.
+  Offline or in the background it waits for that return, and it never asks for the permission.
+  `putPushToken` reports only whether the token was taken, so the first wait is the 5 seconds the backend's `503` asks for today, not the `Retry-After` header itself.
 
 Every request builds its headers with `apiHeaders()` in `utils/api.ts`: the optional `EXPO_PUBLIC_AUTH_TOKEN` as a Bearer token, `ngrok-skip-browser-warning`, and `X-Installation-Id`.
 The installation ID (`utils/installation.ts`) is a UUID stored once in the document directory, and the backend files this phone's scans and push token under it.
