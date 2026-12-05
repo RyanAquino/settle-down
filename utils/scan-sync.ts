@@ -171,12 +171,19 @@ function apply(draftId: string, scanId: string, scan: ScanOut) {
   return true;
 }
 
+// When the receipt was first photographed, which every scan of it carries, a retake's
+// and a retry's too. The inbox lists the receipt under that time, so a push that names
+// it ("Your receipt from 12:10 PM") points at an entry there, and the backend dates a
+// receipt that prints no date by it.
+const captureTime = (draft: ReceiptDraft) =>
+  draft.scan?.capturedAt ?? localTimestamp(draft.createdAt);
+
 // A new scan ID for the same photo. Used when the server no longer has the
 // current scan (expired or deleted) or holds different bytes under its ID.
 function replace(draftId: string, scanId: string, deleteOld: boolean): ScanDraft | null {
   const draft = current(draftId, scanId);
   if (!draft) return null;
-  const next = { ...draft, scan: newDraftScan(draft.scan.capturedAt) };
+  const next = { ...draft, scan: newDraftScan(captureTime(draft)) };
   write(next);
   if (deleteOld) queueScanDelete(scanId);
   leftBehind(scanId);
@@ -281,7 +288,7 @@ function upload(draftId: string, scanId: string, replaced = false): Promise<Uplo
 // Gives a photo-only draft its first scan, keeping the photo's original time.
 function adopt(draft: ReceiptDraft): ScanDraft {
   if (draft.scan) return draft as ScanDraft;
-  const next = { ...draft, scan: newDraftScan(localTimestamp(draft.createdAt)) };
+  const next = { ...draft, scan: newDraftScan(captureTime(draft)) };
   write(next);
   return next;
 }
@@ -464,15 +471,12 @@ export function retryScan(draftId: string, scanId: string) {
   return replace(draftId, scanId, true);
 }
 
-// Puts a retaken photo in the same draft under a new scan ID.
+// Puts a retaken photo in the same draft under a new scan ID. It is still the receipt
+// the inbox lists at its first photo's time, so the new scan keeps that time.
 export async function retakeScan(draftId: string, photoUri: string) {
   const previous = readDraft(draftId);
   if (!previous || previous.receipt) return null;
-  const draft = await replaceDraftPhoto(
-    draftId,
-    photoUri,
-    newDraftScan(localTimestamp(Date.now())),
-  );
+  const draft = await replaceDraftPhoto(draftId, photoUri, newDraftScan(captureTime(previous)));
   if (draft && previous.scan && previous.scan.id !== draft.scan?.id) {
     queueScanDelete(previous.scan.id);
     leftBehind(previous.scan.id);

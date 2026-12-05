@@ -119,6 +119,8 @@ The installation ID (`utils/installation.ts`) is a UUID stored once in the docum
 - **A retake or a retry is a new scan ID.**
   Scans are immutable on the server; reusing an ID for different bytes is a `409`.
   `removeDraft`, retakes and retries queue a delete for the scan they leave behind, and retakes and retries also dismiss its delivered push, which a tap would otherwise report as submitted or discarded.
+  Every scan of a draft carries the `capturedAt` of its first photo, a retake's too.
+  The inbox lists the receipt at that time, so a push that names it ("Your receipt from 12:10 PM") matches an entry there, and the backend dates a receipt with no printed date by it.
 - **Per-item state is keyed by `item_order`, not array index.**
   This covers `userSelections`, `costInputs` and React keys.
   Items are sorted by `item_order` once on init.

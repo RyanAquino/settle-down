@@ -35,7 +35,8 @@ export type ReceiptEdits = z.output<typeof editorSchema>;
 // A retake or a retry is a new scan with a new ID.
 const scanSchema = z.object({
   id: z.uuid(),
-  // When the photo was taken, in the phone's own UTC offset (the backend names it in pushes).
+  // When the receipt was first photographed, in the phone's own UTC offset. A retake
+  // keeps it. The backend names it in pushes and dates a receipt with no printed date by it.
   capturedAt: z.iso.datetime({ offset: true }),
   status: z.enum(['uploading', 'queued', 'processing', 'unreadable', 'failed']),
 });

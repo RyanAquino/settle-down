@@ -13,6 +13,7 @@ import {
   type ReceiptDraft,
 } from '@/utils/receipt-inbox';
 import { receiptSchema } from '@/utils/receipt';
+import { captureTimeLabel } from '@/utils/scan-api';
 import { pendingScanDeletes } from '@/utils/scan-deletes';
 import { dismissScanNotifications } from '@/utils/scan-notifications';
 import {
@@ -58,7 +59,7 @@ const receipt = {
 
 // A backend that keeps scans the way the real one does, answering each route
 // unless a test scripts its next answer or holds it.
-type Scan = { status: string; capturedAt: string; photo: string };
+type Scan = { status: string; capturedAt: string; photo: string; label?: unknown };
 type Answer = { status: number; body?: unknown; headers?: Record<string, string> };
 // Scripted as a body: the headers arrive, and the body never does.
 const stalled = Symbol('stalled');
@@ -102,7 +103,11 @@ const scanOut = (id: string, scan: Scan) => ({
   captured_at: scan.capturedAt,
   receipt: scan.status === 'ready' || scan.status === 'needs_review' ? receipt : null,
 });
-function answerRoute(route: Route, id: string, photo: string, capturedAt: string): Answer {
+function answerRoute(
+  route: Route,
+  id: string,
+  { photo, capturedAt, label }: { photo: string; capturedAt: string; label?: unknown },
+): Answer {
   const scan = server.scans.get(id);
   if (route === 'DELETE') {
     server.scans.delete(id);
@@ -113,7 +118,7 @@ function answerRoute(route: Route, id: string, photo: string, capturedAt: string
   if (route === 'GET') return scan ? { status: 200, body: scanOut(id, scan) } : unknown;
   if (scan) return scan.photo === photo ? { status: 200, body: scanOut(id, scan) } : conflict;
   if (server.hostDown) return hostRefusal;
-  const created = { status: 'queued', capturedAt, photo };
+  const created = { status: 'queued', capturedAt, photo, label };
   server.scans.set(id, created);
   return { status: 202, body: scanOut(id, created) };
 }
@@ -166,22 +171,22 @@ beforeEach(() => {
     const id = (input as string).split('/scans/')[1];
     server.log.push(`${route} ${id}`);
     server.times.push(Date.now());
-    let photo = '';
-    let capturedAt = '';
+    const upload: Parameters<typeof answerRoute>[2] = { photo: '', capturedAt: '' };
     if (init?.body instanceof FormData) {
       // This upload's fields: the last file appended, and the fields after it.
       const calls = append.mock.calls;
       const start = calls.findLastIndex(([field]) => field === 'file');
       const fields = new Map(calls.slice(start).map(([field, value]) => [field, value]));
-      photo = (fields.get('file') as unknown as File).uri;
+      upload.photo = (fields.get('file') as unknown as File).uri;
       const captured = fields.get('captured_at');
-      capturedAt = typeof captured === 'string' ? captured : '';
+      upload.capturedAt = typeof captured === 'string' ? captured : '';
+      upload.label = fields.get('captured_label');
     }
     const index = server.scripted.findIndex((entry) => entry.route === route);
     const answer =
       index >= 0
         ? await server.scripted.splice(index, 1)[0].answer
-        : answerRoute(route, id, photo, capturedAt);
+        : answerRoute(route, id, upload);
     return {
       status: answer.status,
       ok: answer.status >= 200 && answer.status < 300,
@@ -1061,6 +1066,35 @@ test('Try again keeps the photo and its capture time under a new scan', async ()
   saveDraft({ ...next!, receipt: receiptSchema.parse(receipt) });
   expect(retryScan(draft.id, next!.scan.id)).toBeNull();
 });
+
+test.each(['uploaded', 'saved before background scans'])(
+  'a retake of a photo %s keeps the time the receipt was first photographed',
+  async (kind) => {
+    const draft = await createPhotoDraft(samplePhoto().uri, { scan: kind === 'uploaded' });
+    mockExtra.verifyOfflineImport = kind !== 'uploaded';
+    await startWith();
+    const first = localTimestamp(draft.createdAt);
+    expect(draft.scan?.capturedAt).toBe(kind === 'uploaded' ? first : undefined);
+
+    // Retaken six hours later, in another hour of the phone's clock.
+    await jest.advanceTimersByTimeAsync(6 * 60 * 60_000);
+    const retaken = new File(Paths.document, 'retake.jpg');
+    retaken.writeSync('second photo');
+    const next = await retakeScan(draft.id, retaken.uri);
+    // The inbox still lists the receipt at its first photo's time, and so does its scan.
+    expect(next?.createdAt).toBe(draft.createdAt);
+    expect(next?.scan?.capturedAt).toBe(first);
+
+    // So the push, which names the time the phone sent, names the one the inbox shows,
+    // and a receipt that prints no date is dated when it was first photographed.
+    expect(await uploadScan(draft.id)).toBe('sent');
+    expect(server.scans.get(next!.scan!.id)).toMatchObject({
+      capturedAt: first,
+      label: captureTimeLabel(first),
+    });
+    expect(captureTimeLabel(first)).not.toBe(captureTimeLabel(localTimestamp(Date.now())));
+  },
+);
 
 test('a retake of a submitted or discarded receipt is refused', async () => {
   const draft = await createPhotoDraft(samplePhoto().uri);
