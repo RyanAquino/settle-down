@@ -109,8 +109,12 @@ export default function ReceiptInboxScreen() {
     getReminderPermissionSnapshot,
     getReminderPermissionSnapshot,
   );
-  // Re-renders the labels when a photo starts or stops waiting to be uploaded again.
-  useSyncExternalStore(subscribeToUploadWaits, uploadWaitsVersion, uploadWaitsVersion);
+  // A new value whenever a photo starts or stops waiting to be uploaded again.
+  const uploadWaits = useSyncExternalStore(
+    subscribeToUploadWaits,
+    uploadWaitsVersion,
+    uploadWaitsVersion,
+  );
   const noticeKey = notice?.key;
   useEffect(() => {
     if (!noticeKey) return;
@@ -217,6 +221,10 @@ export default function ReceiptInboxScreen() {
         <FlatList
           contentContainerStyle={[styles.list, { paddingBottom: 16 + insets.bottom }]}
           data={drafts}
+          // Whether an upload waits is in no draft, so `data` cannot tell the list about it.
+          // The React Compiler hands the list the same `renderItem` on every render, so only
+          // this has it render its rows again.
+          extraData={uploadWaits}
           keyExtractor={(draft) => draft.id}
           ListHeaderComponent={
             failed ? (

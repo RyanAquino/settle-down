@@ -228,20 +228,29 @@ test('a notification for a receipt that is gone explains why the inbox opened', 
 });
 
 test('a photo whose upload waits to be tried again says so, and goes back to Uploading', async () => {
+  // The sync loop tells the inbox when a wait starts or ends. It writes no draft then.
+  const uploadWaits = (waiting: boolean) =>
+    act(() => {
+      if (waiting) mockUploadWaits.waiting.add(photo.scan!.id);
+      else mockUploadWaits.waiting.clear();
+      mockUploadWaits.version++;
+      mockUploadWaits.listener();
+    });
   mockUploadWaits.waiting.add(photo.scan!.id);
   await render(<ReceiptInboxScreen />);
   expect(
     screen.getByRole('button', { name: 'Waiting to upload, Receipt photo' }),
   ).toBeOnTheScreen();
-  mockUploadWaits.waiting.clear();
-  await act(() => {
-    mockUploadWaits.version++;
-    mockUploadWaits.listener();
-  });
+  await uploadWaits(false);
   expect(screen.getByRole('button', { name: 'Uploading, Receipt photo' })).toBeOnTheScreen();
   // A photo still on the phone is labelled in ink, apart from the gray date above it.
   const { color } = StyleSheet.flatten(screen.getByText('Uploading').props.style) as TextStyle;
   expect(color).toBe(theme.ink);
+  // The upload failed, or the phone went offline, with the inbox still open.
+  await uploadWaits(true);
+  expect(
+    screen.getByRole('button', { name: 'Waiting to upload, Receipt photo' }),
+  ).toBeOnTheScreen();
 });
 
 test('every thumbnail has an edge, so a white receipt does not blend into its card', async () => {
