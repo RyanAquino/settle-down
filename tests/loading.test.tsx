@@ -181,7 +181,9 @@ test('the photo shows as uploading until the server accepts it', async () => {
   let accept!: (outcome: UploadOutcome) => void;
   jest.mocked(uploadScan).mockImplementation(() => new Promise((resolve) => (accept = resolve)));
   await render(<LoadingScreen />);
-  expect(await screen.findByText('Uploading receipt')).toBeOnTheScreen();
+  // The upload starts once the photo is saved in the inbox, which takes as long as its copy.
+  await waitFor(() => expect(uploadScan).toHaveBeenCalled());
+  expect(screen.getByText('Uploading receipt')).toBeOnTheScreen();
   expect(screen.getByText('Sending your photo.')).toBeOnTheScreen();
   expect(screen.queryByRole('button', { name: 'Scan another' })).toBeNull();
   await act(() => {
@@ -276,8 +278,8 @@ test.each(['unreadable', 'failed'] as const)(
     uploadAnswers(status);
     const user = userEvent.setup();
     await render(<LoadingScreen />);
-    const [draft] = listDrafts();
     await user.press(await screen.findByRole('button', { name: 'Discard receipt' }));
+    const [draft] = listDrafts();
     expect(alert).toHaveBeenCalledWith(
       'Discard this receipt?',
       'This removes the draft and its inbox photo from this device.',
@@ -356,11 +358,9 @@ test('a photo discarded during its upload returns to the inbox', async () => {
     return Promise.resolve('gone');
   });
   await render(<LoadingScreen />);
+  await waitFor(() => expect(router.replace).toHaveBeenCalledTimes(1));
   const [id] = jest.mocked(uploadScan).mock.lastCall!;
-  await waitFor(() =>
-    expect(router.replace).toHaveBeenCalledWith({ pathname: '/inbox', params: { staleScan: id } }),
-  );
-  expect(router.replace).toHaveBeenCalledTimes(1);
+  expect(router.replace).toHaveBeenCalledWith({ pathname: '/inbox', params: { staleScan: id } });
   expect(alert).not.toHaveBeenCalled();
 });
 
