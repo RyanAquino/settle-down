@@ -18,7 +18,16 @@ import {
   Easing,
 } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, usePreventRemove, router } from 'expo-router';
-import { useState, useEffect, useCallback, useMemo, useRef, type ComponentRef } from 'react';
+import {
+  useState,
+  useEffect,
+  useCallback,
+  useId,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+  type ComponentRef,
+} from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import * as Haptics from 'expo-haptics';
@@ -58,6 +67,13 @@ import {
   type ReceiptDraft,
   type ReceiptEdits,
 } from '@/utils/receipt-inbox';
+import {
+  confirmSubmission,
+  releaseSubmission,
+  startSubmission,
+  submissionOf,
+  subscribeToSubmissions,
+} from '@/utils/receipt-submissions';
 import { dismissScanNotifications } from '@/utils/scan-notifications';
 import { useActiveReceiptDraft } from '@/utils/use-active-receipt-draft';
 import { useLeaveHistory } from '@/utils/use-leave-history';
@@ -217,9 +233,15 @@ function ReceiptEditor({
   );
   const latest = useRef(edits);
   const mounted = useRef(true);
-  const posting = useRef(false);
   const [saveFailed, setSaveFailed] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
+  // A receipt can have a second details screen while the first still posts its
+  // transaction, so what is known of its submission is shared by its draft. A sample
+  // receipt has no draft, and its submission is this screen's alone.
+  const ownSubmission = useId();
+  const submissionId = draft?.id ?? ownSubmission;
+  const submission = useSyncExternalStore(subscribeToSubmissions, () => submissionOf(submissionId));
+  const isSyncing = submission === 'sending';
+  const submitted = submission === 'sent';
   const [groups, setGroups] = useState<SettleUpGroup[]>(edits.group ? [edits.group] : []);
   const [isLoadingGroups, setIsLoadingGroups] = useState(false);
   const [groupsError, setGroupsError] = useState<string | null>(null);
@@ -229,7 +251,6 @@ function ReceiptEditor({
   const [recalculating, setRecalculating] = useState(false);
   const [recalculationError, setRecalculationError] = useState<string | null>(null);
   const requests = useRef({ groups: 0, members: 0, allocation: 0 });
-  const [isSyncing, setIsSyncing] = useState(false);
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const closeSheet = () => setSheet(null);
   // A notification tap can open another receipt over this one at any moment, and this
@@ -242,7 +263,8 @@ function ReceiptEditor({
 
   const changeEdits = useCallback(
     (patch: Partial<ReceiptEdits>) => {
-      if (!mounted.current || posting.current) return false;
+      // A receipt on its way to Settle Up, or there already, is no longer edited.
+      if (!mounted.current || submissionOf(submissionId)) return false;
       const next = { ...latest.current, ...patch };
       latest.current = next;
       setEdits(next);
@@ -258,7 +280,7 @@ function ReceiptEditor({
       }
       return true;
     },
-    [draft, receipt],
+    [draft, receipt, submissionId],
   );
 
   const {
@@ -506,7 +528,7 @@ function ReceiptEditor({
   };
 
   const syncTransaction = async () => {
-    if (!apiBaseUrl || posting.current || !rosterVerified) return;
+    if (!apiBaseUrl || submissionOf(submissionId) || !rosterVerified) return;
     if (!selectedGroupId) return Alert.alert('Pick a group', 'Please select a settle-up group.');
     if (!paidByUserId) return Alert.alert('Who paid?', 'Please select who paid for this receipt.');
     const unassigned = editableItems.filter((item) => !userSelections[item.item_order]);
@@ -520,8 +542,7 @@ function ReceiptEditor({
         'The items and tax must add up to the scanned total.',
       );
 
-    posting.current = true;
-    setIsSyncing(true);
+    if (!startSubmission(submissionId)) return;
     try {
       const payload = {
         purpose: shopInfo.en_shop_name || shopInfo.jp_shop_name || 'Receipt',
@@ -548,12 +569,12 @@ function ReceiptEditor({
       );
       if (answer.status >= 500 || answer.status === 408) throw new Error('Unconfirmed submission');
       if (!answer.ok) {
-        posting.current = false;
+        releaseSubmission(submissionId);
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
         Alert.alert('Sync failed', 'Settle Up rejected the transaction. Please try again.');
         return;
       }
-      setSubmitted(true);
+      confirmSubmission(submissionId);
       let message = 'Transaction sent to Settle Up.';
       if (draft) {
         try {
@@ -568,14 +589,12 @@ function ReceiptEditor({
       // or the alert is up, and `router.back()` would then close that receipt, not this one.
       Alert.alert('Synced', message, [{ text: 'OK', onPress: leaveHistory }]);
     } catch {
-      posting.current = false;
+      releaseSubmission(submissionId);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
       Alert.alert(
         'Couldn’t confirm sync',
         'Check your Settle Up group before trying again. The transaction may already have been posted.',
       );
-    } finally {
-      setIsSyncing(false);
     }
   };
 

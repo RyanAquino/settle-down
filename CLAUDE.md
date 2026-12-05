@@ -56,7 +56,9 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   `tests/inbox-upload-waits.test.tsx` runs the real screen over the real loop through a failed upload, its retry and a `Retry-After` that ends, so a change to either side that leaves the label stale fails there.
 - `receipt-details.tsx` is the large screen (~1700 lines).
   It opens a saved draft (`draftId`), or inline mock data when `useMockData=true`.
-  It uses `useLeaveWhenReopened` too, so a receipt never has two details screens in the history, each editing and able to submit it.
+  It uses `useLeaveWhenReopened` too, so a receipt does not keep two details screens in the history, each editing and able to submit it.
+  Details that are posting their transaction are the exception: they cannot leave until it is answered (`usePreventRemove`), and once a tap has covered them the receipt can open again, from the inbox or its reminder.
+  So what is known of a receipt's submission is kept by draft in `utils/receipt-submissions.ts`, not in the screen: every details screen of the receipt shows it being sent, then sent, and none edits it or posts it a second time.
   Its sheets (the group and date pickers, an item's split, a discount or points line, the share preview and the photo) are one `sheet` state, which closes when the screen loses focus.
   A tap can push another receipt over the details at any moment, and React Native keeps a `Modal` up while its screen is only covered, so a sheet left open would show over that other receipt.
   The share preview shows a complete receipt only, so it also closes when an answer leaves the receipt incomplete under it (a refreshed roster that drops a member unassigns their items): a sheet that is open always shows, and never comes back by itself.
