@@ -6,6 +6,7 @@ import {
   type RenderRouterResult,
 } from 'expo-router/testing-library';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
+import { userEvent } from '@testing-library/react-native';
 import { uuid } from 'expo';
 import { randomUUID } from 'node:crypto';
 import NetInfo from '@react-native-community/netinfo';
@@ -107,6 +108,10 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+// A notification tap opens another receipt over the waiting screen.
+const openOtherReceipt = () =>
+  act(() => router.navigate({ pathname: '/receipt-details', params: { draftId: 'other' } }));
+
 async function waitOnNewPhoto() {
   await start();
   await act(() => router.push(prepareScan({ photoUri: samplePhoto().uri })));
@@ -124,6 +129,24 @@ test('a receipt discarded while another screen covers its waiting screen takes t
   await act(() => router.back());
   expect(screen.getByText('Home')).toBeOnTheScreen();
   expect(alert).not.toHaveBeenCalled();
+});
+
+test('a receipt discarded from its waiting screen’s alert, after a tap opened another receipt over it, leaves that receipt on screen', async () => {
+  const draft = await waitOnNewPhoto();
+  await act(() => saveDraft({ ...draft, scan: { ...draft.scan!, status: 'failed' } }));
+  await userEvent.setup().press(screen.getByRole('button', { name: 'Discard receipt' }));
+  const [, , buttons] = alert.mock.calls[0];
+  // The alert is still up when a notification tap opens another receipt.
+  await openOtherReceipt();
+  expect(history()).toEqual(['index', 'loading', 'receipt-details']);
+  await act(() => {
+    buttons?.find((button) => button.style === 'destructive')?.onPress?.();
+  });
+  expect(readDraft(draft.id)).toBeNull();
+  // Only the discarded receipt's waiting screen leaves the history.
+  expect(history()).toEqual(['index', 'receipt-details']);
+  expect(screen.getByText('Details other')).toBeOnTheScreen();
+  expect(alert).toHaveBeenCalledTimes(1);
 });
 
 test('a receipt that disappears while its waiting screen is open returns to the inbox and says why', async () => {
@@ -163,8 +186,6 @@ function holdUpload() {
     .mockImplementation(() => new Promise<UploadOutcome>((resolve) => (finish = resolve)));
   return (outcome: UploadOutcome) => act(() => finish(outcome));
 }
-const openOtherReceipt = () =>
-  act(() => router.navigate({ pathname: '/receipt-details', params: { draftId: 'other' } }));
 
 test.each(['error', 'busy'] as const)(
   'a new photo whose upload ends %s under another receipt leaves for the inbox once its screen is back',

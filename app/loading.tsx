@@ -366,7 +366,10 @@ function ScanReceipt({ id }: { id: string }) {
     confirmDiscardDraft(draft, () => {
       // Discarded here, so this screen leaves without the inbox's "already discarded" notice.
       exited.current = true;
-      goBack();
+      // A tap can open another receipt over this screen while the alert is still up, and
+      // `router` would then close that receipt and leave this screen behind.
+      if (onTop.current) goBack();
+      else leaveHistory();
     });
   }
 

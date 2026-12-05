@@ -47,6 +47,7 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   The photo keeps one frame in every state, so only the text and actions below it change.
   A notification tap can put another screen on top of it, and `router` acts on the top screen, so it never navigates while covered.
   An upload that fails meanwhile is handled once it is back on top, unless the photo has gone up by then.
+  A discard confirmed in its alert after a tap covered the screen takes only this screen out of the history (`useLeaveHistory`), where `router.back()` closed the receipt the tap had opened and left this screen waiting on a draft that was gone.
   A draft submitted or discarded on another screen takes this one out of the history (`useLeaveHistory`, a `POP` dispatched from its own navigation), or, while it is on top, replaces it with the inbox and its "already submitted or discarded" notice.
   It leaves the history the same way once its receipt's details open above it, from a tap or from the inbox a tap led to (`useLeaveWhenReopened`): back on top it would open that result a second time.
   Until those details open, a tap for the same receipt puts a second waiting screen above a covered one, and going back passes both: the route carries an opaque request, not its draft, so the hook cannot tell whose waiting screen is above.
