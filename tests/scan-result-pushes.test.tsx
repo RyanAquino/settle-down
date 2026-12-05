@@ -31,6 +31,8 @@ const mockPhone = {
   tapped: null as ((response: Notifications.NotificationResponse) => void) | null,
   // What Notification Center lists.
   delivered: [] as Notifications.Notification[],
+  // The tap that started the app, until the app has taken it.
+  launchedBy: null as Notifications.NotificationResponse | null,
 };
 jest.mock('expo-notifications', () => ({
   DEFAULT_ACTION_IDENTIFIER: 'open',
@@ -46,8 +48,10 @@ jest.mock('expo-notifications', () => ({
     mockPhone.tapped = listener;
     return { remove: () => {} };
   },
-  getLastNotificationResponse: () => null,
-  clearLastNotificationResponse: () => {},
+  getLastNotificationResponse: () => mockPhone.launchedBy,
+  clearLastNotificationResponse: () => {
+    mockPhone.launchedBy = null;
+  },
   getPresentedNotificationsAsync: () => Promise.resolve([...mockPhone.delivered]),
   dismissNotificationAsync: (identifier: string) => {
     mockPhone.delivered = mockPhone.delivered.filter(
@@ -170,6 +174,7 @@ beforeEach(() => {
   AppState.currentState = 'active';
   appState = jest.spyOn(AppState, 'addEventListener');
   mockPhone.delivered = [];
+  mockPhone.launchedBy = null;
   jest.spyOn(uuid, 'v4').mockImplementation(randomUUID);
   jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   // The details screen finds no Settle Up groups.
@@ -326,6 +331,38 @@ test('a tap for a receipt whose details are further down the history leaves it o
   expect(screen.getByText('Shop B')).toBeOnTheScreen();
   await back();
   expect(screen.getByText('Home')).toBeOnTheScreen();
+});
+
+// The phone hands a tap that started the app over at launch, before any screen is up.
+describe('a tap that starts the app', () => {
+  const launchBy = (notification: Notifications.Notification) => {
+    mockPhone.launchedBy = { actionIdentifier: 'open', notification };
+  };
+
+  test('opens a scanned receipt’s details over the home screen', async () => {
+    const draft = await createPhotoDraft(samplePhoto().uri);
+    saveDraft({ ...draft, receipt: receipt('Shop B') });
+    launchBy(push(draft.scan!.id));
+    view = await renderRouter(routes, { initialUrl: '/' });
+    await waitFor(() => expect(screen.getByText('Shop B')).toBeOnTheScreen());
+    expect(history()).toEqual(['index', `details ${draft.id}`]);
+    expect(mockPhone.launchedBy).toBeNull();
+    await back();
+    expect(history()).toEqual(['index']);
+    expect(screen.getByText('Home')).toBeOnTheScreen();
+  });
+
+  test('opens the waiting screen of a receipt still being read, which shows the result once', async () => {
+    const draft = await createPhotoDraft(samplePhoto().uri);
+    saveDraft({ ...draft, scan: { ...draft.scan!, status: 'queued' } });
+    launchBy(push(draft.scan!.id));
+    view = await renderRouter(routes, { initialUrl: '/' });
+    await waitFor(() => expect(screen.getByText('Reading receipt')).toBeOnTheScreen());
+    expect(history()).toEqual(['index', 'loading']);
+    await saveResult(draft.id, 'Shop C');
+    await waitFor(() => expect(screen.getByText('Shop C')).toBeOnTheScreen());
+    expect(history()).toEqual(['index', `details ${draft.id}`]);
+  });
 });
 
 // A tap opens its receipt over the one on screen, whose details stay underneath with
