@@ -84,6 +84,7 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   The upload lane sends drafts still `uploading`, newest first and one photo at a time.
   A photo can take minutes to go up and a status check a moment, so a receipt that is ready is picked up while another photo is going up or keeps being refused; never make a status check or a delete wait for an upload.
   Both lanes run on launch, on return to the foreground, on a NetInfo reconnect and on the timer, which polls from 2 to 10 seconds while a scan is queued or processing.
+  The timer is set the moment an upload is accepted, so a scan's first check never waits for the photos the upload lane has yet to send.
   An inbox change (every edit on the details screen saves the draft) runs, debounced, the upload lane and a store pass that only deletes, and it never puts off the timer of the next check.
   An upload a screen starts with `uploadScan` hands back to the loop's timer whatever it ends with, so a failed or refused upload is tried again after its backoff or `Retry-After`.
   The backend's `404`, or its `410` for the draft's current scan, moves the photo to a new scan ID with the same `capturedAt`.

@@ -241,6 +241,9 @@ async function sendPhoto(draft: ScanDraft, replaced: boolean): Promise<UploadOut
       pollDelay = firstPoll;
       // Uploaded before and read since: its result is saved, so the server copy can go.
       if ('receipt' in response.scan) void store.ask('deletes');
+      // The server is reading it from here on, so its first check is timed from now,
+      // not from the end of an upload lane that may have more photos to send first.
+      schedule();
       return 'sent';
     case 'busy':
       block(response.retryAfterMs, 'uploads');

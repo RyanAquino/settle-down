@@ -122,6 +122,13 @@ function answerRoute(
   server.scans.set(id, created);
   return { status: 202, body: scanOut(id, created) };
 }
+// The backend takes a draft's photo: it has the scan from here on, and this is its answer.
+function accept(draft: ReceiptDraft): Answer {
+  const { id, capturedAt } = draft.scan!;
+  const scan = { status: 'queued', capturedAt, photo: draftPhotoUri(draft) };
+  server.scans.set(id, scan);
+  return { status: 202, body: scanOut(id, scan) };
+}
 function script(route: Route, answer: Answer | Promise<Answer>) {
   server.scripted.push({ route, answer });
 }
@@ -950,13 +957,7 @@ test.each(['a screen', 'the loop'])(
     expect(requests().slice(-2)).toEqual([`GET ${older.scan!.id}`, `DELETE ${older.scan!.id}`]);
     expect(requests('PUT')).toHaveLength(2);
 
-    const accepted = {
-      status: 'queued',
-      capturedAt: newer.scan!.capturedAt,
-      photo: draftPhotoUri(newer),
-    };
-    server.scans.set(newer.scan!.id, accepted);
-    release({ status: 202, body: scanOut(newer.scan!.id, accepted) });
+    release(accept(newer));
     await settle();
     if (sent) expect(await sent).toBe('sent');
     expect(readDraft(newer.id)?.scan?.status).toBe('queued');
@@ -974,6 +975,33 @@ test('photos go up one at a time, newest first', async () => {
   release({ status: 500 });
   await settle();
   expect(requests()).toEqual([`PUT ${newer.scan!.id}`, `PUT ${older.scan!.id}`]);
+  expect(readDraft(older.id)?.scan?.status).toBe('queued');
+});
+
+test('a scan the loop just had accepted is checked while its next photo is still going up', async () => {
+  const older = await createPhotoDraft(samplePhoto().uri);
+  await jest.advanceTimersByTimeAsync(1);
+  const newer = await createPhotoDraft(samplePhoto().uri);
+  // Two photos wait, taken offline, say. The newer one is accepted at once, and the
+  // older one takes minutes to go up.
+  script('PUT', accept(newer));
+  const release = hold('PUT');
+  await startWith();
+  expect(requests()).toEqual([`PUT ${newer.scan!.id}`, `PUT ${older.scan!.id}`]);
+  expect(readDraft(newer.id)?.scan?.status).toBe('queued');
+
+  // The newer receipt is read meanwhile, and its first check comes 2 seconds after it
+  // was accepted, not when the loop has sent every other photo.
+  finish(newer.scan!.id, 'ready');
+  await jest.advanceTimersByTimeAsync(1999);
+  expect(requests()).toHaveLength(2);
+  await jest.advanceTimersByTimeAsync(1);
+  expect(requests().slice(2)).toEqual([`GET ${newer.scan!.id}`, `DELETE ${newer.scan!.id}`]);
+  expect(readDraft(newer.id)?.receipt?.en_shop_name).toBe('Market');
+  expect(readDraft(older.id)?.scan?.status).toBe('uploading');
+
+  release(accept(older));
+  await settle();
   expect(readDraft(older.id)?.scan?.status).toBe('queued');
 });
 
