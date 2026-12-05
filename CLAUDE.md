@@ -49,6 +49,7 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   An upload that fails meanwhile is handled once it is back on top, unless the photo has gone up by then.
   A draft submitted or discarded on another screen takes this one out of the history (a `POP` dispatched from its own navigation), or, while it is on top, replaces it with the inbox and its "already submitted or discarded" notice.
   It leaves the history the same way once its receipt's details open above it, from a tap or from the inbox a tap led to (`useLeaveWhenReopened`): back on top it would open that result a second time.
+  Until those details open, a tap for the same receipt puts a second waiting screen above a covered one, and going back passes both: the route carries an opaque request, not its draft, so the hook cannot tell whose waiting screen is above.
 - `inbox.tsx` lists drafts with their scan status (`draftStatus`) and refreshes on every inbox change.
   A photo not uploaded yet reads Uploading or Waiting to upload, which no draft records: the sync loop's `uploadWaiting` says which, and the screen subscribes to `subscribeToUploadWaits` and hands the value to its list as `extraData`.
   `tests/inbox-upload-waits.test.tsx` runs the real screen over the real loop through a failed upload, its retry and a `Retry-After` that ends, so a change to either side that leaves the label stale fails there.

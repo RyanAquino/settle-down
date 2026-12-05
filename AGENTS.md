@@ -36,7 +36,9 @@ Run `npm start` for the Expo dev server, or `npm run ios` / `npm run android` fo
   A notification tap can cover the upload screen, and `router` acts on the top screen, so a covered upload screen never uses `router`: it handles a failed upload once it is back on top, and when its draft disappears it removes only itself from the history.
   A tap opens its receipt over whatever is on screen with `router.push`, so Back returns there, and uses `router.navigate` only when that receipt is already on screen.
   The screen underneath stays mounted, and React Native keeps a `Modal` up while its screen is only covered, so the details screen closes whatever sheet it has open when it loses focus; a modal added to any screen a tap can cover needs the same.
-  A receipt's upload screen or details leave the history once the same receipt's details open above them (`useLeaveWhenReopened`), so going back never shows a receipt twice.
+  A receipt's upload screen or details leave the history once the same receipt's details open above them (`useLeaveWhenReopened`), so going back never shows a receipt's details twice.
+  Only details opening above does that.
+  A tap for a receipt still being read, made while another screen covers its upload screen, puts a second upload screen in the history, and going back before the result is saved passes both.
 - Scans run in the background: `utils/scan-api.ts` talks to the scan routes, and `utils/scan-sync.ts` uploads waiting photos, checks scans being read, saves results into their draft, and deletes the server copy.
   A retake or retry is always a new scan ID.
   A `413` to an upload is final: the draft's scan becomes `rejected`, the photo is never sent again, and its screens ask for another photo and say it is too large or the wrong format, never that the receipt could not be read.
