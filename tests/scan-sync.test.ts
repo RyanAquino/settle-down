@@ -70,6 +70,25 @@ const server = {
   scripted: [] as { route: Route; answer: Answer | Promise<Answer> }[],
   times: [] as number[],
 };
+// The backend's refusals, in its own words. Every one of them carries a `detail`.
+const unknown: Answer = { status: 404, body: { detail: 'No scan has this ID, or it expired.' } };
+const gone: Answer = { status: 410, body: { detail: 'This scan was deleted.' } };
+const conflict: Answer = {
+  status: 409,
+  body: { detail: 'A different photo was uploaded under this scan ID.' },
+};
+// What answers 404 for the backend's URL when the backend is not the one answering.
+const strangers = {
+  'Django’s page for a path it does not route':
+    '<!doctype html><title>Not Found</title><h1>Not Found</h1>' +
+    '<p>The requested resource was not found on this server.</p>',
+  'an offline tunnel': 'Tunnel settle-down.ngrok-free.app not found\r\n\r\nERR_NGROK_3200\r\n',
+  'a host with no app behind the URL': {
+    status: 'error',
+    code: 404,
+    message: 'Application not found',
+  },
+};
 const scanOut = (id: string, scan: Scan) => ({
   scan_id: id,
   status: scan.status,
@@ -83,10 +102,9 @@ function answerRoute(route: Route, id: string, photo: string, capturedAt: string
     server.deleted.add(id);
     return { status: 204 };
   }
-  if (server.deleted.has(id)) return { status: 410 };
-  if (route === 'GET') return scan ? { status: 200, body: scanOut(id, scan) } : { status: 404 };
-  if (scan)
-    return scan.photo === photo ? { status: 200, body: scanOut(id, scan) } : { status: 409 };
+  if (server.deleted.has(id)) return gone;
+  if (route === 'GET') return scan ? { status: 200, body: scanOut(id, scan) } : unknown;
+  if (scan) return scan.photo === photo ? { status: 200, body: scanOut(id, scan) } : conflict;
   const created = { status: 'queued', capturedAt, photo };
   server.scans.set(id, created);
   return { status: 202, body: scanOut(id, created) };
@@ -162,8 +180,8 @@ beforeEach(() => {
       json: () =>
         answer.body === stalled
           ? new Promise(() => {})
-          : answer.body === undefined
-            ? Promise.reject(new Error('No body'))
+          : answer.body === undefined || typeof answer.body === 'string'
+            ? Promise.reject(new Error('No JSON body'))
             : Promise.resolve(answer.body),
     } as unknown as Response;
   });
@@ -289,6 +307,26 @@ test('an expired scan is uploaded again under a new ID with the same capture tim
   expect(dismissScanNotifications).toHaveBeenCalledWith([scanId]);
 });
 
+test.each(Object.entries(strangers))(
+  'a 404 from %s keeps the scan, which is checked again',
+  async (_, body) => {
+    const draft = await createPhotoDraft(samplePhoto().uri);
+    const scanId = draft.scan!.id;
+    await startWith();
+    script('GET', { status: 404, body });
+    await jest.advanceTimersByTimeAsync(2000);
+    // Only the backend knows whether it has the scan. It does, and is still reading it.
+    expect(readDraft(draft.id)?.scan).toEqual(draft.scan && { ...draft.scan, status: 'queued' });
+    expect(requests()).toEqual([`PUT ${scanId}`, `GET ${scanId}`]);
+    expect(dismissScanNotifications).not.toHaveBeenCalled();
+
+    finish(scanId, 'ready');
+    await jest.advanceTimersByTimeAsync(3000);
+    expect(readDraft(draft.id)?.receipt?.en_shop_name).toBe('Market');
+    expect(requests().slice(2)).toEqual([`GET ${scanId}`, `DELETE ${scanId}`]);
+  },
+);
+
 test('a 410 for the current scan starts a new one; for a replaced scan it changes nothing', async () => {
   const restored = await createPhotoDraft(samplePhoto().uri);
   await startWith();
@@ -306,7 +344,7 @@ test('a 410 for the current scan starts a new one; for a replaced scan it change
   // Try again while that check is still in flight.
   const retried = retryScan(restored.id, fresh!.id);
   expect(retried?.scan.id).not.toBe(fresh!.id);
-  release({ status: 410 });
+  release(gone);
   await settle();
   expect(readDraft(restored.id)?.scan).toEqual(retried?.scan);
   expect(pendingScanDeletes()).toEqual([]);
@@ -434,17 +472,46 @@ test('Retry-After pauses every request until the server is ready again', async (
   expect(requests().length).toBeGreaterThan(after);
 });
 
-test('a delete that cannot reach the server is kept and sent on the next sync', async () => {
+// The backend answers a delete 204 whatever it knew of the scan, so a 404 is someone else's.
+test.each<[string, Answer]>([
+  ['fails', { status: 500 }],
+  ...Object.entries(strangers).map(([who, body]): [string, Answer] => [
+    `is answered 404 by ${who}`,
+    { status: 404, body },
+  ]),
+])('a delete that %s is kept and sent on the next sync', async (_, answer) => {
   const draft = await createPhotoDraft(samplePhoto().uri);
   await startWith();
-  script('DELETE', { status: 500 });
+  script('DELETE', answer);
   removeDraft(draft.id);
   await jest.advanceTimersByTimeAsync(300);
   expect(requests('DELETE')).toEqual([`DELETE ${draft.scan!.id}`]);
   expect(pendingScanDeletes()).toEqual([draft.scan!.id]);
+  expect(server.scans.has(draft.scan!.id)).toBe(true);
   appStateListener('active');
   await settle();
   expect(requests('DELETE')).toHaveLength(2);
+  expect(pendingScanDeletes()).toEqual([]);
+  expect(server.scans.has(draft.scan!.id)).toBe(false);
+});
+
+test('a delete told to wait pauses every request until its Retry-After', async () => {
+  const removed = await createPhotoDraft(samplePhoto().uri);
+  const waiting = await createPhotoDraft(samplePhoto().uri);
+  await startWith();
+  const before = requests().length;
+  script('DELETE', { status: 503, headers: { 'Retry-After': '30' } });
+  removeDraft(removed.id);
+  await syncScans();
+  // The scan still being read is not checked in the same pass, nor before the wait is over.
+  expect(requests().slice(before)).toEqual([`DELETE ${removed.scan!.id}`]);
+  await jest.advanceTimersByTimeAsync(29_999);
+  expect(requests()).toHaveLength(before + 1);
+  await jest.advanceTimersByTimeAsync(1);
+  expect(requests().slice(before + 1)).toEqual([
+    `DELETE ${removed.scan!.id}`,
+    `GET ${waiting.scan!.id}`,
+  ]);
   expect(pendingScanDeletes()).toEqual([]);
 });
 
@@ -699,8 +766,8 @@ test('an upload answered 410 moves the photo to a new scan without deleting the 
 test('a conflict under the fresh scan ID is not moved again, and its upload backs off', async () => {
   const draft = await createPhotoDraft(samplePhoto().uri);
   const oldScan = draft.scan!.id;
-  script('PUT', { status: 409 });
-  script('PUT', { status: 409 });
+  script('PUT', conflict);
+  script('PUT', conflict);
   await startWith();
   const next = readDraft(draft.id)?.scan;
   expect(next?.id).not.toBe(oldScan);

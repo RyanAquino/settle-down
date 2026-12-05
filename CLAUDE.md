@@ -58,7 +58,9 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   A `ready` or `needs_review` result is saved as the draft's `receipt` and never appears as a status; the finished scan keeps its ID so its notification can still be dismissed.
   Drafts saved before background scans have no `scan` and get one on their first sync.
 - `utils/scan-api.ts` is the client for `PUT`/`GET`/`DELETE /api/v1/receipts/scans/{scan_id}` and `PUT /api/v1/receipts/push-token`.
-  It never throws; each answer comes back as a kind (`scan`, `missing`, `deleted`, `conflict`, `too-large`, `busy` with its `Retry-After`, `error`).
+  It never throws; each answer comes back as a kind (`scan`, `missing`, `deleted`, `conflict`, `too-large`, `busy` with its `Retry-After`, `error`), and a delete's as `done`, `busy` or `error`.
+  A `404`, `409` or `410` says something about a scan only when it is the backend's own, which its `detail` body shows: every backend refusal carries one.
+  A host with no app behind the URL, an offline tunnel and a backend from before the scan routes answer `404` too, and those are an `error` to try again, never a reason to give a photo a new scan ID or to drop a pending delete.
   Every request goes through `apiRequest` (`utils/api.ts`), whose time limit covers the whole exchange, the answer's body included, and cancels the request when it is up.
   `fetch` resolves at the response headers and Android's HTTP client has no timeout of its own, so a limit that ended at the headers left a stalled body holding the single-flight loop until the app was restarted.
   An upload cannot resume, so its time limit grows with the photo's size instead of cutting a large photo off at the same point on every try: the time to send it at about 0.5 Mbps, plus a minute for the backend's answer (`uploadAnswerTime`).
@@ -71,7 +73,8 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   It uploads drafts still `uploading`, checks queued and processing scans, saves results, and then deletes the server scan through the persisted list in `utils/scan-deletes.ts`.
   An inbox change (every edit on the details screen saves the draft) runs a pass that only uploads, and it never puts off the timer of the next check.
   An upload a screen starts with `uploadScan` hands back to the loop's timer whatever it ends with, so a failed or refused upload is tried again after its backoff or `Retry-After`.
-  A `404`, or a `410` for the draft's current scan, moves the photo to a new scan ID with the same `capturedAt`; a `503` or `429` pauses every request until its `Retry-After`.
+  The backend's `404`, or its `410` for the draft's current scan, moves the photo to a new scan ID with the same `capturedAt`; a `503` or `429` to an upload, a status check or a delete pauses every request until its `Retry-After`.
+  A delete leaves the list on the backend's `204` (it answers that even for a scan it never had), or on its own word that the scan is unknown or deleted; any other answer keeps it for the next sync.
 - `utils/scan-notifications.ts` parses `scan-result` pushes, registers the Expo push token and dismisses one receipt's delivered notifications.
   Push is available only on iOS in Expo Go (`pushAvailable`); native builds set `enableRemoteNotifications: false` and have no FCM config.
 - `utils/receipt-reminder-lifecycle.ts` owns the notification handler for both reminders and scan results.

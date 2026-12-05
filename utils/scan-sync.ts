@@ -234,7 +234,8 @@ async function check(draft: ScanDraft) {
       return;
     case 'missing':
     case 'deleted': {
-      // Expired after 7 days, or deleted by the phone a backup came from.
+      // Expired after 7 days, or deleted by the phone a backup came from, on the
+      // backend's own word: a 404 from anything else is an error, and keeps the scan.
       // A 410 for a scan that is no longer this draft's current one changes nothing.
       const next = replace(draft.id, draft.scan.id, false);
       if (next) await upload(next.id, next.scan.id, true);
@@ -253,7 +254,10 @@ async function check(draft: ScanDraft) {
 // True when every queued delete reached the server.
 async function flushDeletes() {
   for (const scanId of pendingScanDeletes()) {
-    if (offline || blocked() || !(await deleteScan(scanId))) return false;
+    if (offline || blocked()) return false;
+    const response = await deleteScan(scanId);
+    if (response.kind === 'busy') block(response.retryAfterMs);
+    if (response.kind !== 'done') return false;
     settleScanDelete(scanId);
   }
   return true;

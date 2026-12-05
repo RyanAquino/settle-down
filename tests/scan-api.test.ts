@@ -2,7 +2,15 @@ import { uuid } from 'expo';
 import { randomUUID } from 'node:crypto';
 import { Platform, Settings } from 'react-native';
 import * as api from '@/utils/api';
-import { captureTimeLabel, deleteScan, getScan, putPushToken, putScan } from '@/utils/scan-api';
+import {
+  captureTimeLabel,
+  deleteScan,
+  getScan,
+  putPushToken,
+  putScan,
+  type DeleteResponse,
+  type ScanResponse,
+} from '@/utils/scan-api';
 import { File, setupInboxFiles } from './support/inbox-files';
 
 jest.mock('expo-file-system', () =>
@@ -43,6 +51,16 @@ const unfinished = (status: string) => ({ scan_id: scanId, status, captured_at: 
 const answer = (status: number, body?: unknown, headers: Record<string, string> = {}) =>
   new Response(body === undefined ? null : JSON.stringify(body), { status, headers });
 
+// The backend's refusals carry a `detail`. What else answers for its URL does not.
+const unknown = { detail: 'No scan has this ID, or it expired.' };
+const deleted = { detail: 'This scan was deleted.' };
+const djangoPage = () =>
+  new Response('<!doctype html><title>Not Found</title><h1>Not Found</h1>', {
+    status: 404,
+    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+  });
+const emptyHost = { status: 'error', code: 404, message: 'Application not found' };
+
 type Init = RequestInit & { headers: Record<string, string> };
 const calls = (fetch: jest.SpiedFunction<typeof globalThis.fetch>) =>
   fetch.mock.calls.map(([url, init]) => ({ url: url as string, ...(init as Init) }));
@@ -75,7 +93,7 @@ test('every scan and push-token request names this installation the same way', a
     scan: unfinished('queued'),
   });
   expect(await getScan(scanId)).toEqual({ kind: 'scan', scan: unfinished('processing') });
-  expect(await deleteScan(scanId)).toBe(true);
+  expect(await deleteScan(scanId)).toEqual({ kind: 'done' });
   expect(await putPushToken('ExponentPushToken[abc]')).toBe(true);
 
   const [put, get, remove, token] = calls(fetch);
@@ -125,10 +143,19 @@ test('a finished scan carries the receipt as the details screen reads it', async
   expect(await getScan(scanId)).toEqual({ kind: 'error' });
 });
 
-test.each([
-  ['404', answer(404, { detail: 'Not found' }), { kind: 'missing' }],
-  ['409', answer(409), { kind: 'conflict' }],
-  ['410', answer(410), { kind: 'deleted' }],
+test.each<[string, Response, ScanResponse]>([
+  ['404', answer(404, unknown), { kind: 'missing' }],
+  [
+    '409',
+    answer(409, { detail: 'A different photo was uploaded under this scan ID.' }),
+    { kind: 'conflict' },
+  ],
+  ['410', answer(410, deleted), { kind: 'deleted' }],
+  // Only the backend knows its scans: a 404, 409 or 410 without its `detail` is not its answer.
+  ['404 with Django’s page for a path it does not route', djangoPage(), { kind: 'error' }],
+  ['404 by a host with no app behind the URL', answer(404, emptyHost), { kind: 'error' }],
+  ['409 without the backend’s detail', answer(409), { kind: 'error' }],
+  ['410 without the backend’s detail', answer(410, { detail: 404 }), { kind: 'error' }],
   ['413', answer(413), { kind: 'too-large' }],
   [
     '503 after 30 s',
@@ -159,6 +186,28 @@ test.each([
 ])('an upload answered %s is understood', async (_, response, expected) => {
   jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response);
   expect(await putScan(scanId, 'file:///inbox/photo.jpg', capturedAt)).toEqual(expected);
+});
+
+// The backend answers a delete 204, even for a scan it never had, or 503.
+test.each<[string, Response, DeleteResponse]>([
+  ['204', answer(204), { kind: 'done' }],
+  ['the backend’s own 404', answer(404, unknown), { kind: 'done' }],
+  ['the backend’s own 410', answer(410, deleted), { kind: 'done' }],
+  ['404 with Django’s page for a path it does not route', djangoPage(), { kind: 'error' }],
+  ['404 by a host with no app behind the URL', answer(404, emptyHost), { kind: 'error' }],
+  ['410 without the backend’s detail', answer(410), { kind: 'error' }],
+  ['200, which is not the backend’s answer', answer(200, {}), { kind: 'error' }],
+  [
+    '503 after 5 s',
+    answer(503, { detail: 'Scans cannot be deleted right now.' }, { 'Retry-After': '5' }),
+    { kind: 'busy', retryAfterMs: 5000 },
+  ],
+  ['429 without a delay', answer(429), { kind: 'busy', retryAfterMs: 10_000 }],
+  ['500', answer(500), { kind: 'error' }],
+  ['401', answer(401, { detail: 'Unauthorized' }), { kind: 'error' }],
+])('a delete answered %s is understood', async (_, response, expected) => {
+  jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response);
+  expect(await deleteScan(scanId)).toEqual(expected);
 });
 
 test('Retry-After may be an HTTP date', async () => {
@@ -278,17 +327,11 @@ test.each([
 test('network failures and refusals leave deletes and tokens for later', async () => {
   jest
     .spyOn(globalThis, 'fetch')
-    .mockResolvedValueOnce(answer(404))
-    .mockResolvedValueOnce(answer(410))
-    .mockResolvedValueOnce(answer(503))
     .mockRejectedValueOnce(new Error('offline'))
     .mockResolvedValueOnce(answer(422))
     .mockRejectedValueOnce(new Error('offline'))
     .mockRejectedValueOnce(new Error('offline'));
-  expect(await deleteScan(scanId)).toBe(true);
-  expect(await deleteScan(scanId)).toBe(true);
-  expect(await deleteScan(scanId)).toBe(false);
-  expect(await deleteScan(scanId)).toBe(false);
+  expect(await deleteScan(scanId)).toEqual({ kind: 'error' });
   expect(await putPushToken('ExponentPushToken[abc]')).toBe(false);
   expect(await putPushToken('ExponentPushToken[abc]')).toBe(false);
   expect(await getScan(scanId)).toEqual({ kind: 'error' });
@@ -299,7 +342,7 @@ test('a build without a backend URL makes no requests', async () => {
   const fetch = jest.spyOn(globalThis, 'fetch');
   expect(await putScan(scanId, 'file:///inbox/photo.jpg', capturedAt)).toEqual({ kind: 'error' });
   expect(await getScan(scanId)).toEqual({ kind: 'error' });
-  expect(await deleteScan(scanId)).toBe(false);
+  expect(await deleteScan(scanId)).toEqual({ kind: 'error' });
   expect(await putPushToken('ExponentPushToken[abc]')).toBe(false);
   expect(fetch).not.toHaveBeenCalled();
 });

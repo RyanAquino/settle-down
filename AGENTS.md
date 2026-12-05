@@ -37,6 +37,7 @@ Run `npm start` for the Expo dev server, or `npm run ios` / `npm run android` fo
 - Scans run in the background: `utils/scan-api.ts` talks to the scan routes, and `utils/scan-sync.ts` uploads waiting photos, checks scans being read, saves results into their draft, and deletes the server copy.
   A retake or retry is always a new scan ID.
   Never let a late server answer recreate a removed draft or overwrite a newer scan.
+  Take a `404`, `409` or `410` as the backend's word about a scan only when it carries the backend's `detail` body; anything else that answers for its URL is an error to try again.
 - Append an `expo-file-system` File to the multipart field `file` and let fetch set the boundary.
   When the result arrives while the loading screen is focused, it replaces itself with `/receipt-details?draftId=`.
   Screens pass draft IDs, never serialized receipts.

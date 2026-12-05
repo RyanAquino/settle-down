@@ -15,17 +15,26 @@ export type ScanOut = z.output<typeof scanOutSchema>;
 
 export type ScanResponse =
   | { kind: 'scan'; scan: ScanOut }
-  // 404: unknown to this installation, or expired after 7 days.
+  // The backend's 404: unknown to this installation, or expired after 7 days.
   | { kind: 'missing' }
-  // 410: deleted, by this phone or by the copy it was restored from.
+  // The backend's 410: deleted, by this phone or by the copy it was restored from.
   | { kind: 'deleted' }
-  // 409: different photo bytes under a known scan ID.
+  // The backend's 409: different photo bytes under a known scan ID.
   | { kind: 'conflict' }
-  // 413: the photo is larger than the backend accepts.
+  // 413: the photo is larger than the backend, or anything on the way to it, accepts.
   | { kind: 'too-large' }
   // 503 or 429: the backend asked to wait before trying again.
   | { kind: 'busy'; retryAfterMs: number }
-  // No usable answer: offline, a timeout, an unexpected status or body.
+  // No usable answer: offline, a timeout, an unexpected status or body, or a 404, 409
+  // or 410 that is not the backend's own.
+  | { kind: 'error' };
+
+export type DeleteResponse =
+  // The backend has no scan under this ID any more.
+  | { kind: 'done' }
+  // 503 or 429: the backend asked to wait before trying again.
+  | { kind: 'busy'; retryAfterMs: number }
+  // Not known to have reached the backend: offline, a timeout, anyone else's answer.
   | { kind: 'error' };
 
 // How long a status check, a delete or a push-token registration may take, from
@@ -61,6 +70,17 @@ function retryAfterMs(header: string | null, now = Date.now()) {
   return Math.min(Math.max(ms, 1000), 10 * 60_000);
 }
 
+const busy = (answer: ApiAnswer) =>
+  ({ kind: 'busy', retryAfterMs: retryAfterMs(answer.headers.get('Retry-After')) }) as const;
+
+// Every refusal the backend itself makes carries a `detail` message. What else can
+// answer for its URL does not: a host with no app behind it, an offline tunnel, a
+// backend from before the scan routes (Django's page for a path it does not route).
+// Only the backend knows which scans it has, so only its own word may give a photo a
+// new scan ID or take a delete off the list. Anyone else's is an error to try again.
+const refusalSchema = z.object({ detail: z.string() });
+const backendRefused = (answer: ApiAnswer) => refusalSchema.safeParse(answer.body).success;
+
 async function scanResponse(scanId: string, send: () => Promise<ApiAnswer>): Promise<ScanResponse> {
   if (!apiBaseUrl) return { kind: 'error' };
   let answer: ApiAnswer;
@@ -69,18 +89,21 @@ async function scanResponse(scanId: string, send: () => Promise<ApiAnswer>): Pro
   } catch {
     return { kind: 'error' };
   }
+  const aboutScan = (kind: 'missing' | 'conflict' | 'deleted'): ScanResponse =>
+    backendRefused(answer) ? { kind } : { kind: 'error' };
   switch (answer.status) {
     case 404:
-      return { kind: 'missing' };
+      return aboutScan('missing');
     case 409:
-      return { kind: 'conflict' };
+      return aboutScan('conflict');
     case 410:
-      return { kind: 'deleted' };
+      return aboutScan('deleted');
     case 413:
+      // Final whoever says it: no upload of this photo gets through.
       return { kind: 'too-large' };
     case 429:
     case 503:
-      return { kind: 'busy', retryAfterMs: retryAfterMs(answer.headers.get('Retry-After')) };
+      return busy(answer);
   }
   if (answer.status !== 200 && answer.status !== 202) return { kind: 'error' };
   const parsed = scanOutSchema.safeParse(answer.body);
@@ -139,19 +162,31 @@ export function getScan(scanId: string) {
   );
 }
 
-// True once the server has no scan under this ID any more.
-export async function deleteScan(scanId: string) {
-  if (!apiBaseUrl) return false;
+// Done once the backend has no scan under this ID any more: it answers 204 even for a
+// scan it never had, and its own word that a scan is unknown or deleted says the same.
+export async function deleteScan(scanId: string): Promise<DeleteResponse> {
+  if (!apiBaseUrl) return { kind: 'error' };
+  let answer: ApiAnswer;
   try {
-    const answer = await apiRequest(
+    answer = await apiRequest(
       scanUrl(scanId),
       { method: 'DELETE', headers: apiHeaders() },
       requestTimeout,
     );
-    return answer.ok || answer.status === 404 || answer.status === 410;
   } catch {
-    return false;
+    return { kind: 'error' };
   }
+  switch (answer.status) {
+    case 204:
+      return { kind: 'done' };
+    case 404:
+    case 410:
+      return backendRefused(answer) ? { kind: 'done' } : { kind: 'error' };
+    case 429:
+    case 503:
+      return busy(answer);
+  }
+  return { kind: 'error' };
 }
 
 export async function putPushToken(token: string) {
