@@ -125,9 +125,11 @@ function answerRoute(
 function script(route: Route, answer: Answer | Promise<Answer>) {
   server.scripted.push({ route, answer });
 }
+const held = new Set<(answer: Answer) => void>();
 function hold(route: Route) {
   let release!: (answer: Answer) => void;
   script(route, new Promise<Answer>((resolve) => (release = resolve)));
+  held.add(release);
   return release;
 }
 const finish = (id: string, status: string) => {
@@ -203,6 +205,10 @@ beforeEach(() => {
 afterEach(async () => {
   stop();
   stop = () => {};
+  // A test that fails before it answers a request it held would leave that lane busy,
+  // and fail every test after it.
+  for (const release of held) release({ status: 500 });
+  held.clear();
   await settle();
   jest.useRealTimers();
   jest.restoreAllMocks();
