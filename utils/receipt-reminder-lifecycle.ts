@@ -29,6 +29,10 @@ const native = Platform.OS === 'android' || Platform.OS === 'ios';
 type Permission = Awaited<ReturnType<typeof getReceiptReminderPermission>>;
 let permission: Permission = 'undetermined';
 let focused: { id: string } | null = null;
+// Between `startReceiptReminders` and its cleanup. Stopped, nothing registers the push
+// token or waits to: a registration or a permission check still under way when the
+// lifecycle stops ends there, where its answer would have started the tries again.
+let started = false;
 let pushRegistered = false;
 let registering: Promise<void> | null = null;
 // The wait before a failed registration is tried again: 5 seconds, then twice as long
@@ -74,7 +78,7 @@ function cancelRetry() {
 // them registers now, whatever wait of its own was running, and starts those waits over.
 // Only a wait the backend asked for is kept: the token then goes out when it is over.
 function registerForScanResults(afresh: boolean) {
-  if (pushRegistered || registering || offline || permission !== 'enabled') return;
+  if (!started || pushRegistered || registering || offline || permission !== 'enabled') return;
   if (!apiBaseUrl || !pushAvailable()) return;
   cancelRetry();
   if (afresh) failedRegistrations = 0;
@@ -87,7 +91,8 @@ function registerForScanResults(afresh: boolean) {
     .then((answer) => {
       // Turned off meanwhile: register again once they are back on.
       pushRegistered = answer.kind === 'registered' && permission === 'enabled';
-      if (answer.kind === 'registered') return;
+      // Stopped meanwhile: the next start registers, with waits of its own.
+      if (answer.kind === 'registered' || !started) return;
       if (answer.kind === 'busy') registrationBlockedUntil = Date.now() + answer.retryAfterMs;
       retryRegistration();
     })
@@ -203,6 +208,7 @@ type TapRouter = { navigate: (href: Href) => void; push: (href: Href) => void };
 
 export function startReceiptReminders(router: TapRouter) {
   if (!native) return;
+  started = true;
   const handler: Notifications.NotificationHandler = {
     handleNotification: (notification) => Promise.resolve(presentation(notification)),
   };
@@ -297,6 +303,7 @@ export function startReceiptReminders(router: TapRouter) {
   respond(Notifications.getLastNotificationResponse());
   resume();
   return () => {
+    started = false;
     taps.remove();
     state.remove();
     network();
