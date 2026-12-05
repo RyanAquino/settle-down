@@ -306,6 +306,53 @@ test('a missing saved group keeps its edits until the user selects another avail
   );
 });
 
+test('a share preview that a refreshed roster closes stays closed once every item is assigned again', async () => {
+  const draft = {
+    ...(await createPhotoDraft(samplePhoto().uri)),
+    receipt,
+    edits: {
+      costs: { 8: '100', 12: '200' },
+      tax: '10',
+      date: receipt.receipt_date.toISOString(),
+      group: groups[1],
+      members,
+      payer: 'aya',
+      assignments: { 8: 'aya', 12: 'ren' },
+    },
+  };
+  saveDraft(draft);
+  jest.mocked(useLocalSearchParams).mockReturnValue({ draftId: draft.id });
+  // The members are asked for again on opening, and Ren has left the group meanwhile.
+  let refreshRoster!: () => void;
+  jest.spyOn(globalThis, 'fetch').mockImplementation((url) => {
+    if (typeof url !== 'string') throw new Error('Expected a URL');
+    if (url.includes('groups/')) return Promise.resolve(response(groups));
+    return new Promise((resolve) => {
+      refreshRoster = () => resolve(response([members[0]]));
+    });
+  });
+  const user = userEvent.setup();
+  await render(<ReceiptDetailsScreen />);
+  const preview = () => screen.queryByTestId('share-receipt-breakdown');
+
+  // The saved roster is enough to preview with, before the refreshed one arrives.
+  await user.press(screen.getByTestId('show-my-share'));
+  expect(preview()).toBeOnTheScreen();
+  await waitFor(() => expect(refreshRoster).toBeDefined());
+  await act(() => refreshRoster());
+  // Ren's item is unassigned again, so there is nothing complete to preview.
+  await waitFor(() => expect(readDraft(draft.id)?.edits?.assignments).toEqual({ 8: 'aya' }));
+  expect(preview()).toBeNull();
+  expect(screen.getByTestId('show-my-share')).toBeDisabled();
+
+  // Assigning it completes the receipt, which does not open the preview by itself.
+  await user.press(screen.getByTestId('item-12-assign-aya'));
+  expect(screen.getByTestId('show-my-share')).toBeEnabled();
+  expect(preview()).toBeNull();
+  await user.press(screen.getByTestId('show-my-share'));
+  expect(preview()).toBeOnTheScreen();
+});
+
 test.each([false, true])(
   'a reminder opens the first unassigned item or the summary (all assigned=%s)',
   async (allAssigned) => {

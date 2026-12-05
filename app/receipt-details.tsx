@@ -615,6 +615,11 @@ function ReceiptEditor({
     !recalculating &&
     !!selectedGroupId &&
     groupUsers.length > 0;
+  // The preview shows a complete receipt only. An answer that arrives under an open
+  // preview can leave the receipt incomplete (a refreshed roster drops a member, and
+  // with them an assignment), and the preview then closes for good: hidden but still the
+  // open sheet, it would come back by itself with the change that completes the receipt.
+  if (sheet?.kind === 'shares' && !canPreview) setSheet(null);
   const readyToSync = canPreview && !!paidByUserId && rosterVerified && !submitted;
 
   // -------- render --------
