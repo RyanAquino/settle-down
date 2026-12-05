@@ -108,9 +108,23 @@ const parse = jest.mocked(parseReceiptReminder);
 // What the root layout hands over: the router a tap opens its screen with.
 const tapRouter = () => ({ navigate: jest.fn<void, [Href]>(), push: jest.fn<void, [Href]>() });
 
-beforeEach(() => {
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+// The tests share one lifecycle, which keeps what it learned for the whole launch: whether
+// notifications are allowed, and whether the push token is registered. The mocks keep
+// their last answers too. So every test starts from the same launch, whatever ran before
+// it: no token registered (a start with notifications turned off forgets it), on a phone
+// where push cannot arrive, with notifications allowed.
+beforeEach(async () => {
   getLast.mockReturnValue(null);
   parse.mockReturnValue({ draftIds: ['a', 'b'] });
+  jest.mocked(getReceiptReminderPermission).mockResolvedValue('denied');
+  startReceiptReminders(tapRouter())?.();
+  await flush();
+  jest.mocked(getReceiptReminderPermission).mockResolvedValue('enabled');
+  jest.mocked(pushAvailable).mockReturnValue(false);
+  jest.mocked(registerPushToken).mockReset();
+  jest.clearAllMocks();
 });
 
 test.each([
@@ -431,7 +445,6 @@ test('coming back to the app clears the push of the receipt on screen, and no ot
 });
 
 test('push tokens register once per launch where push can arrive, after permission is granted', async () => {
-  const flush = () => new Promise((resolve) => setImmediate(resolve));
   const listen = jest.spyOn(AppState, 'addEventListener');
   jest.mocked(pushAvailable).mockReturnValue(false);
   let stop = startReceiptReminders(tapRouter());
@@ -455,8 +468,6 @@ test('push tokens register once per launch where push can arrive, after permissi
   expect(registerPushToken).toHaveBeenCalledTimes(2);
   stop?.();
 });
-
-const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 test('a receipt saved or left for later keeps its reminders in step through the inbox, and asks for nothing', async () => {
   const stop = startReceiptReminders(tapRouter());
@@ -544,16 +555,11 @@ test('a registration that finishes after notifications were turned off registers
   stop?.();
 });
 
-// A launch on a phone where push can arrive, with no token registered yet and every
-// registration failing. Notifications turned off on the launch before forget the token.
+// A launch on a phone where push can arrive, with every registration failing.
 async function launchUnregistered() {
   jest.useFakeTimers();
   jest.mocked(pushAvailable).mockReturnValue(true);
   jest.mocked(registerPushToken).mockResolvedValue(notRegistered);
-  jest.mocked(getReceiptReminderPermission).mockResolvedValue('denied');
-  startReceiptReminders(tapRouter())?.();
-  await jest.advanceTimersByTimeAsync(0);
-  jest.mocked(getReceiptReminderPermission).mockResolvedValue('enabled');
   const listen = jest.spyOn(AppState, 'addEventListener');
   const stop = startReceiptReminders(tapRouter());
   await jest.advanceTimersByTimeAsync(0);
