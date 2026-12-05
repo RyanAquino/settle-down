@@ -148,6 +148,7 @@ async function arrive(notification: Notifications.Notification) {
 }
 
 let appState: jest.SpiedFunction<typeof AppState.addEventListener>;
+let alert: jest.SpiedFunction<typeof Alert.alert>;
 async function leaveApp() {
   AppState.currentState = 'background';
   await act(() => appState.mock.lastCall![1]('background'));
@@ -176,7 +177,7 @@ beforeEach(() => {
   mockPhone.delivered = [];
   mockPhone.launchedBy = null;
   jest.spyOn(uuid, 'v4').mockImplementation(randomUUID);
-  jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   // The details screen finds no Settle Up groups.
   jest
     .spyOn(globalThis, 'fetch')
@@ -365,46 +366,48 @@ describe('a tap that starts the app', () => {
   });
 });
 
+const group = { id: 'home', name: 'House', currency: 'JPY' };
+const members = [
+  { id: 'aya', name: 'Aya' },
+  { id: 'ren', name: 'Ren' },
+];
+// A's details with a group, its members, a payer and every item assigned, so each sheet
+// can open and the receipt can be synced.
+async function openDetailsOfA() {
+  jest.mocked(globalThis.fetch).mockImplementation((url) =>
+    Promise.resolve({
+      ok: true,
+      json: () =>
+        Promise.resolve({ items: (url as string).includes('/users/') ? members : [group] }),
+    } as Response),
+  );
+  const drafts = await waitOnA();
+  await act(() =>
+    saveDraft({
+      ...readDraft(drafts.a.id)!,
+      receipt: {
+        ...receipt('Shop A'),
+        reconciliation: { status: 'reconciled', difference: 0 },
+      },
+      edits: {
+        costs: {},
+        tax: '0',
+        date: '2026-11-16T00:00:00.000Z',
+        group,
+        members,
+        payer: 'aya',
+        assignments: { 1: 'shared' },
+      },
+    }),
+  );
+  await waitFor(() => expect(screen.getByTestId('show-my-share')).toBeEnabled());
+  return drafts;
+}
+
 // A tap opens its receipt over the one on screen, whose details stay underneath with
 // whatever sheet they had open. React Native keeps a modal up while its screen is only
 // covered, so that sheet would show over the other receipt.
 describe('a sheet left open on a receipt’s details', () => {
-  const group = { id: 'home', name: 'House', currency: 'JPY' };
-  const members = [
-    { id: 'aya', name: 'Aya' },
-    { id: 'ren', name: 'Ren' },
-  ];
-  // A's details with a group, its members and every item assigned, so each sheet can open.
-  async function openDetailsOfA() {
-    jest.mocked(globalThis.fetch).mockImplementation((url) =>
-      Promise.resolve({
-        ok: true,
-        json: () =>
-          Promise.resolve({ items: (url as string).includes('/users/') ? members : [group] }),
-      } as Response),
-    );
-    const drafts = await waitOnA();
-    await act(() =>
-      saveDraft({
-        ...readDraft(drafts.a.id)!,
-        receipt: {
-          ...receipt('Shop A'),
-          reconciliation: { status: 'reconciled', difference: 0 },
-        },
-        edits: {
-          costs: {},
-          tax: '0',
-          date: '2026-11-16T00:00:00.000Z',
-          group,
-          members,
-          payer: 'aya',
-          assignments: { 1: 'shared' },
-        },
-      }),
-    );
-    await waitFor(() => expect(screen.getByTestId('show-my-share')).toBeEnabled());
-    return drafts;
-  }
   // Mounted at all: a covered screen's sheet is still up on a phone.
   const mounted = { includeHiddenElements: true };
 
@@ -456,6 +459,70 @@ describe('a sheet left open on a receipt’s details', () => {
     expect(sheet()).toBeNull();
     await userEvent.setup().press(opener());
     expect(sheet()).toBeOnTheScreen();
+  });
+});
+
+// A sync answers with an alert, whose OK leaves the receipt's details. A tap can put
+// another receipt over those details first: while the transaction is being posted, which
+// can take seconds, or while the alert is up.
+describe('the OK of a synced receipt’s alert', () => {
+  // Presses Sync on A's details, and returns what makes the backend answer.
+  async function syncA() {
+    let answer!: () => void;
+    const lists = jest.mocked(globalThis.fetch).getMockImplementation()!;
+    jest.mocked(globalThis.fetch).mockImplementation((url, init) =>
+      (url as string).includes('/transactions/')
+        ? new Promise((resolve) => {
+            answer = () => resolve(new Response(null, { status: 204 }));
+          })
+        : lists(url, init),
+    );
+    await waitFor(() => expect(screen.getByTestId('sync-transaction')).toBeEnabled());
+    await userEvent.setup().press(screen.getByTestId('sync-transaction'));
+    expect(screen.getByText('Syncing…')).toBeOnTheScreen();
+    return () => act(() => answer());
+  }
+  const synced = () => alert.mock.calls.find(([title]) => title === 'Synced');
+  const pressOk = () =>
+    act(() => {
+      synced()?.[2]?.[0].onPress?.();
+    });
+
+  test('goes back from its details to the screen they were opened over', async () => {
+    const { a } = await openDetailsOfA();
+    const answer = await syncA();
+    await answer();
+    await waitFor(() => expect(synced()).toBeDefined());
+    expect(history()).toEqual(['index', `details ${a.id}`]);
+    await pressOk();
+    expect(history()).toEqual(['index']);
+    expect(screen.getByText('Home')).toBeOnTheScreen();
+  });
+
+  test.each([
+    ['before the backend answered', true],
+    ['with the alert already up', false],
+  ])('leaves another receipt on screen that a tap opened over them %s', async (_, tappedFirst) => {
+    const { a, b } = await openDetailsOfA();
+    const answer = await syncA();
+    const tapB = async () => {
+      await tap(push(b.scanId));
+      await waitFor(() => expect(screen.getByText('Shop B')).toBeOnTheScreen());
+      expect(history()).toEqual(['index', `details ${a.id}`, `details ${b.id}`]);
+    };
+    if (tappedFirst) await tapB();
+    expect(synced()).toBeUndefined();
+    await answer();
+    await waitFor(() => expect(synced()).toBeDefined());
+    if (!tappedFirst) await tapB();
+
+    // Only the synced receipt's own details leave the history.
+    await pressOk();
+    expect(history()).toEqual(['index', `details ${b.id}`]);
+    expect(screen.getByText('Shop B')).toBeOnTheScreen();
+    await back();
+    expect(history()).toEqual(['index']);
+    expect(screen.getByText('Home')).toBeOnTheScreen();
   });
 });
 

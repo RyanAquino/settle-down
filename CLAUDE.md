@@ -47,7 +47,7 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   The photo keeps one frame in every state, so only the text and actions below it change.
   A notification tap can put another screen on top of it, and `router` acts on the top screen, so it never navigates while covered.
   An upload that fails meanwhile is handled once it is back on top, unless the photo has gone up by then.
-  A draft submitted or discarded on another screen takes this one out of the history (a `POP` dispatched from its own navigation), or, while it is on top, replaces it with the inbox and its "already submitted or discarded" notice.
+  A draft submitted or discarded on another screen takes this one out of the history (`useLeaveHistory`, a `POP` dispatched from its own navigation), or, while it is on top, replaces it with the inbox and its "already submitted or discarded" notice.
   It leaves the history the same way once its receipt's details open above it, from a tap or from the inbox a tap led to (`useLeaveWhenReopened`): back on top it would open that result a second time.
   Until those details open, a tap for the same receipt puts a second waiting screen above a covered one, and going back passes both: the route carries an opaque request, not its draft, so the hook cannot tell whose waiting screen is above.
 - `inbox.tsx` lists drafts with their scan status (`draftStatus`) and refreshes on every inbox change.
@@ -61,6 +61,7 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   It fetches groups, then the selected group's users, lets the user edit costs, tax and date, and POSTs `/api/v1/settle-up/transactions/`.
   All three go through `apiRequest`, so none waits without end: a list is given up on after 15 seconds and asked for again, and the transaction after 130, which reports it as unconfirmed like a lost answer (the backend may make four calls of up to 30 seconds to Settle Up before it answers).
   The lists are asked for again by `retryApiCall` (`utils/retry.ts`); the transaction is sent once, since nothing stops a second one from being created.
+  The OK of its "Synced" alert takes the details out of the history with `useLeaveHistory`, never `router.back()`: a tap can open another receipt over them while the transaction is being posted or the alert is up, and `router` would close that receipt instead.
 
 ### Background scans
 

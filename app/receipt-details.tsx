@@ -60,6 +60,7 @@ import {
 } from '@/utils/receipt-inbox';
 import { dismissScanNotifications } from '@/utils/scan-notifications';
 import { useActiveReceiptDraft } from '@/utils/use-active-receipt-draft';
+import { useLeaveHistory } from '@/utils/use-leave-history';
 import { useLeaveWhenReopened } from '@/utils/use-leave-when-reopened';
 import { retryApiCall } from '@/utils/retry';
 import { previewReceipt, reconcileReceipt } from '@/utils/receipt-preview';
@@ -193,6 +194,7 @@ function ReceiptEditor({
 }) {
   useActiveReceiptDraft(draft?.id);
   useLeaveWhenReopened(draft?.id);
+  const leaveHistory = useLeaveHistory();
   const insets = useSafeAreaInsets();
   // Opening a receipt clears its own scan-result notification, and no other.
   const scanId = draft?.scan?.id;
@@ -562,7 +564,9 @@ function ReceiptEditor({
         if (draft.scan) void dismissScanNotifications([draft.scan.id]);
       }
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      Alert.alert('Synced', message, [{ text: 'OK', onPress: () => router.back() }]);
+      // A tap can open another receipt over this one while the transaction is being posted
+      // or the alert is up, and `router.back()` would then close that receipt, not this one.
+      Alert.alert('Synced', message, [{ text: 'OK', onPress: leaveHistory }]);
     } catch {
       posting.current = false;
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});

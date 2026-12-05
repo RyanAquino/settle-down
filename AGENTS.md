@@ -34,6 +34,8 @@ Run `npm start` for the Expo dev server, or `npm run ios` / `npm run android` fo
   Save camera captures and library imports in the Receipt Inbox before upload.
   When offline or after upload retries are exhausted, return users to the inbox; the photo uploads by itself once the app is online.
   A notification tap can cover the upload screen, and `router` acts on the top screen, so a covered upload screen never uses `router`: it handles a failed upload once it is back on top, and when its draft disappears it removes only itself from the history.
+  Whatever can run while its screen is covered (an answer that arrives, an alert's button) leaves with `useLeaveHistory`, which takes that screen out of the history wherever it is.
+  The details screen's "Synced" alert does: a tap can open another receipt over the details while the transaction is being posted or the alert is up, and `router.back()` would close that receipt instead.
   A tap opens its receipt over whatever is on screen with `router.push`, so Back returns there, and uses `router.navigate` only when that receipt is already on screen.
   The screen underneath stays mounted, and React Native keeps a `Modal` up while its screen is only covered, so the details screen closes whatever sheet it has open when it loses focus; a modal added to any screen a tap can cover needs the same.
   A receipt's upload screen or details leave the history once the same receipt's details open above them (`useLeaveWhenReopened`), so going back never shows a receipt's details twice.

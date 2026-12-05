@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useNavigation, useRoute } from 'expo-router';
+import { useLeaveHistory } from '@/utils/use-leave-history';
 
 type StackRoute = { key: string; name: string; params?: object };
 
@@ -18,6 +19,7 @@ const showsDetailsOf = (draftId: string) => (route: StackRoute) =>
 // both stay in the history until the result opens the details.
 export function useLeaveWhenReopened(draftId: string | undefined) {
   const navigation = useNavigation();
+  const leaveHistory = useLeaveHistory();
   const { key } = useRoute();
   useEffect(() => {
     if (!draftId) return;
@@ -27,8 +29,7 @@ export function useLeaveWhenReopened(draftId: string | undefined) {
       // The history ends at `index`, and its first screen has nothing to go back to.
       const above = routes.slice(own + 1, state.index + 1);
       if (own < 1 || !above.some(showsDetailsOf(draftId))) return;
-      // The screen's own navigation adds it as the source, so this pops it, not the top screen.
-      navigation.dispatch({ type: 'POP', payload: { count: 1 }, target: state.key });
+      leaveHistory();
     });
-  }, [draftId, key, navigation]);
+  }, [draftId, key, navigation, leaveHistory]);
 }

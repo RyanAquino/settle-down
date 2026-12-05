@@ -1,5 +1,5 @@
 import { View, Text, StyleSheet, Image, Animated, Easing, Alert } from 'react-native';
-import { useLocalSearchParams, router, useFocusEffect, useNavigation } from 'expo-router';
+import { useLocalSearchParams, router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as Haptics from 'expo-haptics';
 import Constants from 'expo-constants';
@@ -19,6 +19,7 @@ import { confirmDiscardDraft } from '@/utils/discard-draft';
 import { dismissScanNotifications } from '@/utils/scan-notifications';
 import { retakeScan, retryScan, syncScans, uploadScan } from '@/utils/scan-sync';
 import { useActiveReceiptDraft } from '@/utils/use-active-receipt-draft';
+import { useLeaveHistory } from '@/utils/use-leave-history';
 import { useLeaveWhenReopened } from '@/utils/use-leave-when-reopened';
 import { pendingScan, releaseScan } from '@/utils/scan-request';
 
@@ -120,7 +121,7 @@ function ScanReceipt({ id }: { id: string }) {
   const [focused, setFocused] = useState(false);
   // The draft was submitted or discarded on another screen, so there is nothing left to wait on.
   const [missing, setMissing] = useState(false);
-  const navigation = useNavigation();
+  const leaveHistory = useLeaveHistory();
   const insets = useSafeAreaInsets();
   const importing = useRef<Promise<ReceiptDraft> | null>(null);
   // Set once this screen has moved on to the result or the inbox for good.
@@ -173,14 +174,9 @@ function ScanReceipt({ id }: { id: string }) {
     if (focused) {
       router.replace({ pathname: '/inbox', params: { staleScan: draftId } });
     } else {
-      // The screen's own navigation adds it as the source, so this pops it, not the top screen.
-      navigation.dispatch({
-        type: 'POP',
-        payload: { count: 1 },
-        target: navigation.getState()?.key,
-      });
+      leaveHistory();
     }
-  }, [missing, leaving, focused, draftId, navigation]);
+  }, [missing, leaving, focused, draftId, leaveHistory]);
 
   // This screen answers its scan's result push: when it opens, and when a result
   // the push already announced (with the phone locked) shows here.
