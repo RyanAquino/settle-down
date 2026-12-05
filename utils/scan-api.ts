@@ -1,6 +1,6 @@
 import { File } from 'expo-file-system';
 import { z } from 'zod';
-import { apiBaseUrl, apiHeaders } from '@/utils/api';
+import { apiBaseUrl, apiHeaders, apiRequest, type ApiAnswer } from '@/utils/api';
 import { phoneClock } from '@/utils/clock';
 import { receiptSchema } from '@/utils/receipt';
 
@@ -28,6 +28,8 @@ export type ScanResponse =
   // No usable answer: offline, a timeout, an unexpected status or body.
   | { kind: 'error' };
 
+// How long a status check, a delete or a push-token registration may take, from
+// sending it to the end of its answer.
 const requestTimeout = 15_000;
 const defaultRetryAfter = 10_000;
 
@@ -51,25 +53,15 @@ function retryAfterMs(header: string | null, now = Date.now()) {
   return Math.min(Math.max(ms, 1000), 10 * 60_000);
 }
 
-async function request(url: string, init: RequestInit, timeout: number) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeout);
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function scanResponse(scanId: string, send: () => Promise<Response>): Promise<ScanResponse> {
+async function scanResponse(scanId: string, send: () => Promise<ApiAnswer>): Promise<ScanResponse> {
   if (!apiBaseUrl) return { kind: 'error' };
-  let response: Response;
+  let answer: ApiAnswer;
   try {
-    response = await send();
+    answer = await send();
   } catch {
     return { kind: 'error' };
   }
-  switch (response.status) {
+  switch (answer.status) {
     case 404:
       return { kind: 'missing' };
     case 409:
@@ -80,11 +72,10 @@ async function scanResponse(scanId: string, send: () => Promise<Response>): Prom
       return { kind: 'too-large' };
     case 429:
     case 503:
-      return { kind: 'busy', retryAfterMs: retryAfterMs(response.headers.get('Retry-After')) };
+      return { kind: 'busy', retryAfterMs: retryAfterMs(answer.headers.get('Retry-After')) };
   }
-  if (response.status !== 200 && response.status !== 202) return { kind: 'error' };
-  const body: unknown = await response.json().catch(() => null);
-  const parsed = scanOutSchema.safeParse(body);
+  if (answer.status !== 200 && answer.status !== 202) return { kind: 'error' };
+  const parsed = scanOutSchema.safeParse(answer.body);
   if (!parsed.success || parsed.data.scan_id.toLowerCase() !== scanId.toLowerCase()) {
     return { kind: 'error' };
   }
@@ -126,7 +117,7 @@ export function putScan(scanId: string, photoUri: string, capturedAt: string) {
     const label = captureTimeLabel(capturedAt);
     if (label) body.append('captured_label', label);
     // fetch sets the multipart Content-Type with its boundary.
-    return request(
+    return apiRequest(
       scanUrl(scanId),
       { method: 'PUT', headers: apiHeaders(), body },
       uploadTimeout(photo),
@@ -136,7 +127,7 @@ export function putScan(scanId: string, photoUri: string, capturedAt: string) {
 
 export function getScan(scanId: string) {
   return scanResponse(scanId, () =>
-    request(scanUrl(scanId), { headers: apiHeaders() }, requestTimeout),
+    apiRequest(scanUrl(scanId), { headers: apiHeaders() }, requestTimeout),
   );
 }
 
@@ -144,12 +135,12 @@ export function getScan(scanId: string) {
 export async function deleteScan(scanId: string) {
   if (!apiBaseUrl) return false;
   try {
-    const response = await request(
+    const answer = await apiRequest(
       scanUrl(scanId),
       { method: 'DELETE', headers: apiHeaders() },
       requestTimeout,
     );
-    return response.ok || response.status === 404 || response.status === 410;
+    return answer.ok || answer.status === 404 || answer.status === 410;
   } catch {
     return false;
   }
@@ -158,7 +149,7 @@ export async function deleteScan(scanId: string) {
 export async function putPushToken(token: string) {
   if (!apiBaseUrl) return false;
   try {
-    const response = await request(
+    const answer = await apiRequest(
       `${apiBaseUrl}/api/v1/receipts/push-token`,
       {
         method: 'PUT',
@@ -167,7 +158,7 @@ export async function putPushToken(token: string) {
       },
       requestTimeout,
     );
-    return response.ok;
+    return answer.ok;
   } catch {
     return false;
   }

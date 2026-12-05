@@ -59,6 +59,8 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   Drafts saved before background scans have no `scan` and get one on their first sync.
 - `utils/scan-api.ts` is the client for `PUT`/`GET`/`DELETE /api/v1/receipts/scans/{scan_id}` and `PUT /api/v1/receipts/push-token`.
   It never throws; each answer comes back as a kind (`scan`, `missing`, `deleted`, `conflict`, `too-large`, `busy` with its `Retry-After`, `error`).
+  Every request goes through `apiRequest` (`utils/api.ts`), whose time limit covers the whole exchange, the answer's body included, and cancels the request when it is up.
+  `fetch` resolves at the response headers and Android's HTTP client has no timeout of its own, so a limit that ended at the headers left a stalled body holding the single-flight loop until the app was restarted.
   An upload cannot resume, so its time limit grows with the photo's size (enough for about 0.5 Mbps, and at least a minute) instead of cutting a large photo off at the same point on every try.
   Each upload also sends `captured_label`, the capture time as this phone's clock shows it ("12:13 AM" or "00:13"), which the backend uses in the push; it is kept to the one short line the backend accepts, since a refused upload would only be retried.
   Hermes reads the clock from the locale alone, so `phoneClock()` (`utils/clock.ts`) adds the iPhone's 24-Hour Time switch, which iOS keeps in the global user defaults (`AppleICUForce24HourTime`, `AppleICUForce12HourTime`) and React Native's `Settings` reads.

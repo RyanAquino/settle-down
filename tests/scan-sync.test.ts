@@ -60,6 +60,8 @@ const receipt = {
 // unless a test scripts its next answer or holds it.
 type Scan = { status: string; capturedAt: string; photo: string };
 type Answer = { status: number; body?: unknown; headers?: Record<string, string> };
+// Scripted as a body: the headers arrive, and the body never does.
+const stalled = Symbol('stalled');
 type Route = 'PUT' | 'GET' | 'DELETE';
 const server = {
   scans: new Map<string, Scan>(),
@@ -158,9 +160,11 @@ beforeEach(() => {
       ok: answer.status >= 200 && answer.status < 300,
       headers: { get: (name: string) => answer.headers?.[name] ?? null },
       json: () =>
-        answer.body === undefined
-          ? Promise.reject(new Error('No body'))
-          : Promise.resolve(answer.body),
+        answer.body === stalled
+          ? new Promise(() => {})
+          : answer.body === undefined
+            ? Promise.reject(new Error('No body'))
+            : Promise.resolve(answer.body),
     } as unknown as Response;
   });
 });
@@ -327,6 +331,41 @@ test('a status check that fails keeps the scan and checks it again, never upload
   await jest.advanceTimersByTimeAsync(4500);
   expect(readDraft(draft.id)?.receipt?.en_shop_name).toBe('Market');
   expect(requests().slice(3)).toEqual([`GET ${scanId}`, `DELETE ${scanId}`]);
+});
+
+test('an answer that stalls after its headers is given up on, and the loop carries on', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const scanId = draft.scan!.id;
+  await startWith();
+  finish(scanId, 'ready');
+  // The headers arrive, then the connection goes quiet before the receipt does.
+  script('GET', { status: 200, body: stalled });
+  await jest.advanceTimersByTimeAsync(2000);
+  expect(requests()).toEqual([`PUT ${scanId}`, `GET ${scanId}`]);
+
+  // Everything that asks for a sync meanwhile joins the pass waiting on that answer:
+  // someone waiting on the result, a return to the app, a reconnect, a new photo.
+  let synced = false;
+  void syncScans().then(() => (synced = true));
+  appStateListener('background');
+  appStateListener('active');
+  goOnline(false);
+  goOnline(true);
+  const added = await createPhotoDraft(samplePhoto().uri);
+  await jest.advanceTimersByTimeAsync(14_999);
+  expect(synced).toBe(false);
+  expect(requests()).toHaveLength(2);
+
+  // The wait ends with the request's time limit, and the next pass does all of it.
+  await jest.advanceTimersByTimeAsync(1);
+  expect(synced).toBe(true);
+  expect(requests().slice(2)).toEqual([
+    `PUT ${added.scan!.id}`,
+    `GET ${scanId}`,
+    `DELETE ${scanId}`,
+  ]);
+  expect(readDraft(draft.id)?.receipt?.en_shop_name).toBe('Market');
+  expect(readDraft(added.id)?.scan?.status).toBe('queued');
 });
 
 test('a draft discarded while its scan is checked is never brought back', async () => {

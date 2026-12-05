@@ -41,6 +41,7 @@ Run `npm start` for the Expo dev server, or `npm run ios` / `npm run android` fo
   When the result arrives while the loading screen is focused, it replaces itself with `/receipt-details?draftId=`.
   Screens pass draft IDs, never serialized receipts.
 - Build request headers with `apiHeaders()` in `utils/api.ts`, which adds the bearer token, the ngrok header and `X-Installation-Id`.
+  Send scan requests with `apiRequest()` from the same file: its time limit covers the answer's body too, so an answer that stalls after its headers cannot hold the sync loop.
   Remote push reaches only Expo Go on iOS (`pushAvailable()`).
   It needs no opt-in: the push token registers by itself whenever notifications are allowed.
 - The first launch asks for every permission at once, camera then notifications, back to back (`utils/permissions.ts`).

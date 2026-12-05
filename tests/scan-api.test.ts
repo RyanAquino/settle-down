@@ -193,6 +193,44 @@ test('a request with no answer gives up after its timeout', async () => {
   expect(fetch).toHaveBeenCalledTimes(2);
 });
 
+test('an answer that stalls after its headers is given up on at the same time limit', async () => {
+  jest.useFakeTimers();
+  // fetch resolves when the headers arrive. This body never does, and its read
+  // never settles either, not even once the request is cancelled.
+  const signals: AbortSignal[] = [];
+  jest.spyOn(globalThis, 'fetch').mockImplementation((_, init) => {
+    signals.push(init!.signal!);
+    return Promise.resolve({
+      status: 200,
+      ok: true,
+      headers: new Headers(),
+      json: () => new Promise(() => {}),
+    } as Response);
+  });
+  let check: unknown = 'waiting';
+  let upload: unknown = 'waiting';
+  void getScan(scanId).then((answer) => (check = answer));
+  void putScan(scanId, 'file:///inbox/photo.jpg', capturedAt).then((answer) => (upload = answer));
+  await jest.advanceTimersByTimeAsync(14_999);
+  expect([check, upload]).toEqual(['waiting', 'waiting']);
+
+  await jest.advanceTimersByTimeAsync(1);
+  expect([check, upload]).toEqual([{ kind: 'error' }, 'waiting']);
+  // The request is cancelled too, so no connection is left waiting for that body.
+  expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+
+  await jest.advanceTimersByTimeAsync(45_000);
+  expect(upload).toEqual({ kind: 'error' });
+  expect(signals[1].aborted).toBe(true);
+});
+
+test('an answer that arrives in time leaves no time limit running', async () => {
+  jest.useFakeTimers();
+  jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(answer(200, scanOut('queued')));
+  expect(await getScan(scanId)).toMatchObject({ kind: 'scan' });
+  expect(jest.getTimerCount()).toBe(0);
+});
+
 test('a large photo gets as long as a slow uplink needs before its upload gives up', async () => {
   jest.useFakeTimers();
   // A full-quality 8 MiB photo needs 128 seconds at 64 KiB a second, plus 15 for the answer.
