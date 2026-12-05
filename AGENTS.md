@@ -60,6 +60,10 @@ Run `npm start` for the Expo dev server, or `npm run ios` / `npm run android` fo
 
 Use `@/` for imports from the repository root. Reuse design tokens and member colors from `utils/theme.ts` and the React Native Animated primitives in `components/motion.tsx`. Keep Jest tests in `tests/` so Expo Router only discovers screens and layouts in `app/`.
 
+Device bundles are compiled by the React Compiler, and Jest compiles the app the same way (`tests/support/jest-transform.cjs`).
+A compiled component renders again only what depends on a prop, state or context that changed.
+A value from `useSyncExternalStore` counts only where it is used, and whatever a `FlatList` row reads outside `data` goes in `extraData`.
+
 Run a focused suite while editing, for example `npm test -- --runInBand tests/receipt.test.ts` for receipt calculations. Run `npm run check` for formatting, lint, TypeScript, Jest with coverage, iOS verification-tool tests, and unused-code checks. The tooling tests start a local fixture server.
 
 See [CI checks](docs/ci.md) for native smoke tests and production bundle checks, and the [iOS verification guide](tools/verify-ios/README.md) for PR-specific simulator testing.

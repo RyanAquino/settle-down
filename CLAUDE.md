@@ -150,6 +150,10 @@ The installation ID (`utils/installation.ts`) is a UUID stored once in the docum
   Reuse `Entrance` (staggered fade-and-lift) and `PressableScale` (press spring plus haptics) from `components/motion.tsx`.
 - Animated values are created with `useState(() => new Animated.Value(...))` rather than `useRef`, because the React Compiler is enabled (`experiments.reactCompiler`) and the lint rules for it apply.
   Existing `eslint-disable` comments for `react-hooks/*` each have a justification comment next to them; follow that pattern.
+- The compiler memoizes the components and hooks of a device bundle, and Jest compiles them the same way (`tests/support/jest-transform.cjs`), so the suite runs what ships.
+  A compiled component renders again only what depends on a prop, state or context that changed.
+  Anything else it shows must reach it through one of those: subscribe with `useSyncExternalStore` and use the value it returns, never only the re-render.
+  A `FlatList` is handed the same `renderItem` on every render, so whatever its rows read outside `data` goes in `extraData`, as the inbox does for upload waits.
 - Imports use the `@/` alias for the repo root.
 
 ## Distribution notes
