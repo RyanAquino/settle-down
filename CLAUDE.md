@@ -79,6 +79,8 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   The backend's `404`, or its `410` for the draft's current scan, moves the photo to a new scan ID with the same `capturedAt`.
   A `503` or `429` to an upload holds back only the uploads until its `Retry-After`: the backend refuses every new photo while its photo host is down, and still answers for the scans it has.
   One to a status check or a delete means the scan store itself is down, and pauses every request.
+  `uploadWaiting` is the inbox's word for a photo that waits rather than goes up: nothing is sending it, and a failed upload not yet tried again, a `Retry-After` or a missing connection holds it back.
+  `subscribeToUploadWaits` is told every time that answer changes, including when an upload starts or ends and at the moment a `Retry-After` is over, which no request may mark.
   A delete leaves the list on the backend's `204` (it answers that even for a scan it never had), or on its own word that the scan is unknown or deleted; any other answer keeps it for the next sync.
 - `utils/scan-notifications.ts` parses `scan-result` pushes, registers the Expo push token and dismisses one receipt's delivered notifications.
   Push is available only on iOS in Expo Go (`pushAvailable`); native builds set `enableRemoteNotifications: false` and have no FCM config.

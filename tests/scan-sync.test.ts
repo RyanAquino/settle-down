@@ -658,6 +658,87 @@ test('a photo waits to be uploaded after a failure, a Retry-After or while offli
   expect(listener).not.toHaveBeenCalled();
 });
 
+test('a photo being sent again is not waiting, and says so when it starts and when it ends', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const scanId = draft.scan!.id;
+  script('PUT', { status: 500 });
+  await startWith();
+  expect(uploadWaiting(scanId)).toBe(true);
+
+  // The retry starts: the photo is going up, for as long as that takes.
+  const release = hold('PUT');
+  let version = uploadWaitsVersion();
+  await jest.advanceTimersByTimeAsync(2000);
+  expect(requests()).toHaveLength(2);
+  expect(uploadWaiting(scanId)).toBe(false);
+  expect(uploadWaitsVersion()).toBeGreaterThan(version);
+  await jest.advanceTimersByTimeAsync(30_000);
+  expect(uploadWaiting(scanId)).toBe(false);
+
+  // It fails again, so the photo waits again.
+  version = uploadWaitsVersion();
+  release({ status: 500 });
+  await settle();
+  expect(uploadWaiting(scanId)).toBe(true);
+  expect(uploadWaitsVersion()).toBeGreaterThan(version);
+});
+
+test('a wait that ends with no request to mark it is told all the same', async () => {
+  const first = await createPhotoDraft(samplePhoto().uri);
+  const release = hold('PUT');
+  await startWith();
+  await jest.advanceTimersByTimeAsync(500);
+  // While the first photo goes up, a second is refused and told to wait 5 seconds.
+  const second = await createPhotoDraft(samplePhoto().uri);
+  script('PUT', { status: 503, headers: { 'Retry-After': '5' } });
+  expect(await uploadScan(second.id)).toBe('busy');
+  expect(uploadWaiting(second.scan!.id)).toBe(true);
+  expect(uploadWaiting(first.scan!.id)).toBe(false);
+  const listener = jest.fn();
+  const unsubscribe = subscribeToUploadWaits(listener);
+  const version = uploadWaitsVersion();
+  await jest.advanceTimersByTimeAsync(4999);
+  expect(uploadWaiting(second.scan!.id)).toBe(true);
+  expect(listener).not.toHaveBeenCalled();
+
+  // The wait is over. The second photo is next in line behind the first, which is
+  // still going up, so nothing is sent at this moment.
+  await jest.advanceTimersByTimeAsync(1);
+  expect(requests()).toHaveLength(2);
+  expect(uploadWaiting(second.scan!.id)).toBe(false);
+  expect(listener).toHaveBeenCalledTimes(1);
+  expect(uploadWaitsVersion()).toBe(version + 1);
+  unsubscribe();
+
+  release({ status: 500 });
+  await settle();
+  expect(requests().at(-1)).toBe(`PUT ${second.scan!.id}`);
+  expect(readDraft(second.id)?.scan?.status).toBe('queued');
+});
+
+test('a wait made longer is over only when the longer one is', async () => {
+  const reading = await createPhotoDraft(samplePhoto().uri);
+  await startWith();
+  await jest.advanceTimersByTimeAsync(500);
+  // A photo is told to wait 5 seconds, then a status check to wait 20.
+  const photo = await createPhotoDraft(samplePhoto().uri);
+  script('PUT', { status: 503, headers: { 'Retry-After': '5' } });
+  expect(await uploadScan(photo.id)).toBe('busy');
+  script('GET', { status: 429, headers: { 'Retry-After': '20' } });
+  await jest.advanceTimersByTimeAsync(1500);
+  expect(requests().at(-1)).toBe(`GET ${reading.scan!.id}`);
+  const before = requests().length;
+  const version = uploadWaitsVersion();
+
+  await jest.advanceTimersByTimeAsync(19_999);
+  expect(requests()).toHaveLength(before);
+  expect(uploadWaiting(photo.scan!.id)).toBe(true);
+  expect(uploadWaitsVersion()).toBe(version);
+  await jest.advanceTimersByTimeAsync(1);
+  expect(uploadWaitsVersion()).toBeGreaterThan(version);
+  expect(readDraft(photo.id)?.scan?.status).toBe('queued');
+});
+
 test('a photo discarded while another goes up is never sent', async () => {
   const older = await createPhotoDraft(samplePhoto().uri);
   await jest.advanceTimersByTimeAsync(1);

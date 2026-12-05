@@ -28,7 +28,7 @@ Camera / Library  →  Loading (upload, then wait)  →  Receipt details  →  S
 ### Receipt inbox and offline behavior
 
 Open **Inbox** from the camera to pick up an unfinished receipt.
-Each receipt shows where its scan stands: Uploading (or Waiting to upload, after a failed upload or while offline), Reading, Ready, Needs review, Couldn’t read, or Couldn’t finish.
+Each receipt shows where its scan stands: Uploading (or Waiting to upload, while a failed or refused upload waits to be tried again or the phone is offline), Reading, Ready, Needs review, Couldn’t read, or Couldn’t finish.
 Camera captures and library selections are copied to app storage before they are uploaded.
 If you are offline or the upload fails, the photo waits in the inbox and uploads by itself whenever the app is open and online.
 The app checks on receipts being read when it starts and when it comes back to the foreground, and saves each result into its receipt before the backend forgets it.

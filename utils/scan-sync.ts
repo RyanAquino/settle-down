@@ -46,12 +46,15 @@ let pollDelay = firstPoll;
 // is never the earlier of the two.
 let blockedUntil = 0;
 let uploadsBlockedUntil = 0;
+// Fires when the wait for uploads is over.
+let pauseOver: ReturnType<typeof setTimeout> | undefined;
 let offline = false;
 let foreground = AppState.currentState !== 'background';
 let ownWrites = 0;
+// The photos going up now, by scan ID.
 const uploads = new Map<string, Promise<UploadOutcome>>();
 const failedUploads = new Map<string, { failures: number; retryAt: number }>();
-// Told whenever a photo starts or stops waiting to be uploaded again.
+// Told whenever a photo starts or stops waiting to be uploaded.
 const waitListeners = new Set<() => void>();
 let waitVersion = 0;
 
@@ -118,10 +121,12 @@ export function subscribeToUploadWaits(listener: () => void) {
 // Changes whenever `uploadWaiting` may answer differently, for `useSyncExternalStore`.
 export const uploadWaitsVersion = () => waitVersion;
 
-// Whether a photo not uploaded yet is waiting rather than going up: its last upload
-// failed or was refused and is tried again after a backoff or Retry-After, the phone
-// is offline, or this build has no backend to send it to.
+// Whether a photo not uploaded yet is waiting rather than going up. It waits while
+// nothing is sending it and something holds it back: its last upload failed and has
+// not been tried again yet, the server asked to wait (Retry-After), the phone is
+// offline, or this build has no backend to send it to.
 export function uploadWaiting(scanId: string | undefined) {
+  if (scanId !== undefined && uploads.has(scanId)) return false;
   return (
     !apiBaseUrl ||
     offline ||
@@ -197,6 +202,10 @@ function block(ms: number, what: 'everything' | 'uploads') {
   const until = Date.now() + ms;
   uploadsBlockedUntil = Math.max(uploadsBlockedUntil, until);
   if (what === 'everything') blockedUntil = Math.max(blockedUntil, until);
+  // The photos stop waiting the moment the wait is over, whether or not a request
+  // follows, so that moment has to be told too.
+  clearTimeout(pauseOver);
+  pauseOver = setTimeout(waitsChanged, uploadsBlockedUntil - Date.now());
   waitsChanged();
 }
 
@@ -204,7 +213,6 @@ function noteFailedUpload(scanId: string) {
   const failures = (failedUploads.get(scanId)?.failures ?? 0) + 1;
   const backoff = Math.min(firstPoll * 2 ** (failures - 1), 60_000);
   failedUploads.set(scanId, { failures, retryAt: Date.now() + backoff });
-  waitsChanged();
 }
 
 // Why an answer no longer applies: the draft has its result already, or it was
@@ -212,19 +220,14 @@ function noteFailedUpload(scanId: string) {
 const overtaken = (draftId: string): UploadOutcome =>
   readDraft(draftId)?.receipt ? 'sent' : 'gone';
 
-async function sendPhoto(
-  draftId: string,
-  scanId: string,
-  replaced: boolean,
-): Promise<UploadOutcome> {
-  if (uploadsBlocked()) return 'busy';
-  const draft = current(draftId, scanId);
-  if (!draft) return overtaken(draftId);
-  if (draft.scan.status !== 'uploading') return 'sent';
+// Sends one photo and acts on the answer.
+async function sendPhoto(draft: ScanDraft, replaced: boolean): Promise<UploadOutcome> {
+  const draftId = draft.id;
+  const scanId = draft.scan.id;
   const response = await putScan(scanId, draftPhotoUri(draft), draft.scan.capturedAt);
   switch (response.kind) {
     case 'scan':
-      if (failedUploads.delete(scanId)) waitsChanged();
+      failedUploads.delete(scanId);
       if (!apply(draftId, scanId, response.scan)) return overtaken(draftId);
       pollDelay = firstPoll;
       // Uploaded before and read since: its result is saved, so the server copy can go.
@@ -257,12 +260,21 @@ async function sendPhoto(
 }
 
 // One upload per scan at a time; a second caller shares the first one's answer.
-function upload(draftId: string, scanId: string, replaced = false) {
-  let work = uploads.get(scanId);
-  if (!work) {
-    work = sendPhoto(draftId, scanId, replaced).finally(() => uploads.delete(scanId));
-    uploads.set(scanId, work);
-  }
+// A photo counts as going up exactly while it is being sent: whoever shows that it
+// waits is told when the sending starts, and again when it ends, however it ends.
+function upload(draftId: string, scanId: string, replaced = false): Promise<UploadOutcome> {
+  const sending = uploads.get(scanId);
+  if (sending) return sending;
+  if (uploadsBlocked()) return Promise.resolve('busy');
+  const draft = current(draftId, scanId);
+  if (!draft) return Promise.resolve(overtaken(draftId));
+  if (draft.scan.status !== 'uploading') return Promise.resolve('sent');
+  const work = sendPhoto(draft, replaced).finally(() => {
+    uploads.delete(scanId);
+    waitsChanged();
+  });
+  uploads.set(scanId, work);
+  waitsChanged();
   return work;
 }
 
@@ -506,6 +518,7 @@ export function startScanSync() {
   void resume();
   return () => {
     if (debounce) clearTimeout(debounce);
+    clearTimeout(pauseOver);
     clearTimer();
     store.drop();
     sender.drop();
