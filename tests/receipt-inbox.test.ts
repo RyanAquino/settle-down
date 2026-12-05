@@ -326,43 +326,79 @@ function stopAtChange(n: number, write: () => void) {
   }
 }
 
-test('stopped at any point while the pending scan deletes are saved, the app keeps the list', () => {
-  const [first, second, third] = [randomUUID(), randomUUID(), randomUUID()];
-  queueScanDelete(first);
-  queueScanDelete(second);
-  // Replacing the list takes several changes to the disk, and overwriting a file is
-  // itself two: the old one is deleted before the new one is moved in.
-  let stops = 0;
-  while (stopAtChange(stops + 1, () => queueScanDelete(third))) {
-    stops++;
-    // The next launch finds the list from before the write: never an empty one.
-    expect([stops, pendingScanDeletes()]).toEqual([stops, [first, second]]);
+// Stops the app before each change to the disk that replacing `file` takes, one launch
+// per change, and returns which of those stops left nothing under the file's own name.
+// `change` makes up the next write: what the app reads before it, and the write itself.
+// Every stop starts from what a completed write leaves on the disk, the last version
+// and the one before it. A stop leaves other files than that, and a write that starts
+// from them takes fewer changes, so stops made one after another never reach the last.
+function stopAtEachChange<Stored>(
+  file: File,
+  read: () => Stored,
+  change: () => { before: Stored; write: () => void },
+) {
+  const leftNothing: boolean[] = [];
+  for (;;) {
+    const { before, write } = change();
+    if (!stopAtChange(leftNothing.length + 1, write)) return leftNothing;
+    leftNothing.push(!file.exists);
+    // The next launch finds what the app had before the write: never nothing.
+    expect([leftNothing.length, read()]).toEqual([leftNothing.length, before]);
+    // That launch makes the write again, and this time all of it.
+    write();
   }
-  expect(stops).toBeGreaterThanOrEqual(3);
-  expect(pendingScanDeletes()).toEqual([first, second, third]);
+}
+// Replacing a file that has a version before it takes four changes: the new version is
+// written, the one before last is deleted, the last one is moved aside in its place and
+// the new one is moved in. Before that last change no file has the name the app reads,
+// and the last version is found under the name it was moved aside to.
+const replacing = [false, false, false, true];
+
+test('stopped at any point while the pending scan deletes are saved, the app keeps the list', () => {
+  let list = [randomUUID(), randomUUID()];
+  list.forEach(queueScanDelete);
+  const file = new File(Paths.document, 'scan-deletes.json');
+  const adding = stopAtEachChange(file, pendingScanDeletes, () => {
+    const added = randomUUID();
+    const before = list;
+    list = [...before, added];
+    return { before, write: () => queueScanDelete(added) };
+  });
+  expect(adding).toEqual(replacing);
+  expect(pendingScanDeletes()).toEqual(list);
 
   // A delete that reached the server is taken off the same way.
-  stops = 0;
-  while (stopAtChange(stops + 1, () => settleScanDelete(first))) {
-    stops++;
-    expect([stops, pendingScanDeletes()]).toEqual([stops, [first, second, third]]);
-  }
-  expect(stops).toBeGreaterThanOrEqual(3);
-  expect(pendingScanDeletes()).toEqual([second, third]);
+  const settling = stopAtEachChange(file, pendingScanDeletes, () => {
+    const before = list;
+    const [settled, ...rest] = before;
+    list = rest;
+    return { before, write: () => settleScanDelete(settled) };
+  });
+  expect(settling).toEqual(replacing);
+  expect(pendingScanDeletes()).toEqual(list);
 });
 
 test('stopped at any point while a draft is saved, the app reopens it as it was before or after', async () => {
   const draft = await createPhotoDraft(samplePhoto().uri);
-  const queued: ReceiptDraft = { ...draft, scan: { ...draft.scan!, status: 'queued' } };
-  saveDraft(queued);
-  const failed: ReceiptDraft = { ...draft, scan: { ...draft.scan!, status: 'failed' } };
-  let stops = 0;
-  while (stopAtChange(stops + 1, () => saveDraft(failed))) {
-    stops++;
-    expect([stops, readDraft(draft.id)]).toEqual([stops, queued]);
-  }
-  expect(stops).toBeGreaterThanOrEqual(3);
-  expect(readDraft(draft.id)).toEqual(failed);
+  const scanned = (status: 'queued' | 'failed'): ReceiptDraft => ({
+    ...draft,
+    scan: { ...draft.scan!, status },
+  });
+  let saved = scanned('queued');
+  saveDraft(saved);
+  const file = new File(Paths.document, 'receipt-inbox', draft.id, 'draft.json');
+  const saving = stopAtEachChange(
+    file,
+    () => readDraft(draft.id),
+    () => {
+      const before = saved;
+      saved = scanned(before.scan?.status === 'queued' ? 'failed' : 'queued');
+      const next = saved;
+      return { before, write: () => saveDraft(next) };
+    },
+  );
+  expect(saving).toEqual(replacing);
+  expect(readDraft(draft.id)).toEqual(saved);
 });
 
 test('removing a draft while the inbox listens and lists drafts still succeeds', async () => {

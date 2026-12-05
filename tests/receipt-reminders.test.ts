@@ -353,11 +353,15 @@ test('disabling then enabling notifications restores future reminders and keeps 
   expect(pending.has(morningId)).toBe(false);
 });
 
-// Saving which mornings are over takes several changes to the disk, and overwriting
-// a file is itself two: the old one is deleted before the new one is moved in.
+// Saving which mornings are over takes four changes to the disk once an earlier save
+// left a version before the last one: the new version is written, the one before last
+// is deleted, the last one is moved aside in its place and the new one is moved in.
 test.each([1, 2, 3, 4])(
   'an app stopped before change %i of saving a finished morning never alerts for it again',
   async (change) => {
+    await createPhotoDraft(samplePhoto().uri);
+    await syncReceiptReminders();
+    // A second photo saves the mornings again, which leaves that version before the last.
     await createPhotoDraft(samplePhoto().uri);
     await syncReceiptReminders();
     expect(pending.has(morningId)).toBe(true);
@@ -368,7 +372,7 @@ test.each([1, 2, 3, 4])(
     const stop = jest.spyOn(disk, 'beforeChange').mockImplementation(() => {
       if (++changes === change) throw new Error('The app was stopped');
     });
-    await syncReceiptReminders().catch(() => {});
+    await expect(syncReceiptReminders()).rejects.toThrow('The app was stopped');
     stop.mockRestore();
     // Launched again after a westward change, before 9 AM on that same morning.
     jest.setSystemTime(new Date(2026, 11, 1, 8));
