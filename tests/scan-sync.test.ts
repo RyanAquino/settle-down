@@ -906,14 +906,20 @@ test('a photo that keeps being refused never holds back another receipt’s resu
   const newer = await createPhotoDraft(samplePhoto().uri);
   expect(await uploadScan(newer.id, 3)).toBe('busy');
 
-  // The scan being read is still checked at its own pace.
+  // The scan being read is still checked at its own pace, 2 seconds after its upload
+  // and then never more than 10 seconds apart, through one Retry-After after another.
   await jest.advanceTimersByTimeAsync(1500);
   expect(requests('GET')).toEqual([`GET ${older.scan!.id}`]);
   expect(readDraft(older.id)?.scan?.status).toBe('processing');
+  await jest.advanceTimersByTimeAsync(90_000);
+  const checks = server.times.filter((_, index) => server.log[index] === `GET ${older.scan!.id}`);
+  const apart = checks.slice(1).map((time, index) => time - checks[index]);
+  expect(apart.slice(0, 4)).toEqual([3000, 4500, 6750, 10_000]);
+  expect(Math.max(...apart)).toBe(10_000);
 
-  // It is read, and its push arrives.
+  // It is read, and the next of those checks picks it up: no push asks for one.
   finish(older.scan!.id, 'ready');
-  await syncScans();
+  await jest.advanceTimersByTimeAsync(10_000);
   expect(readDraft(older.id)?.receipt?.en_shop_name).toBe('Market');
   expect(requests('DELETE')).toEqual([`DELETE ${older.scan!.id}`]);
 
@@ -963,6 +969,44 @@ test.each(['a screen', 'the loop'])(
     expect(readDraft(newer.id)?.scan?.status).toBe('queued');
   },
 );
+
+test('a scan the server no longer has never makes a check wait for the photo going up', async () => {
+  const reading = await createPhotoDraft(samplePhoto().uri);
+  await jest.advanceTimersByTimeAsync(1);
+  const expired = await createPhotoDraft(samplePhoto().uri);
+  await startWith();
+  // A third photo takes minutes to go up, and meanwhile the server loses the newer scan.
+  const release = hold('PUT');
+  await jest.advanceTimersByTimeAsync(1);
+  const slow = await createPhotoDraft(samplePhoto().uri);
+  await jest.advanceTimersByTimeAsync(300);
+  expect(requests().at(-1)).toBe(`PUT ${slow.scan!.id}`);
+  server.scans.delete(expired.scan!.id);
+  await jest.advanceTimersByTimeAsync(2000);
+
+  // The photo has its new scan, which waits its turn to go up, and the pass that found
+  // out went on to the other scan being read.
+  const replaced = readDraft(expired.id)?.scan;
+  expect(replaced?.id).not.toBe(expired.scan!.id);
+  expect(replaced).toMatchObject({ capturedAt: expired.scan!.capturedAt, status: 'uploading' });
+  expect(requests().slice(3)).toEqual([`GET ${expired.scan!.id}`, `GET ${reading.scan!.id}`]);
+
+  // That scan is read, and its push arrives: whoever waits on the sync has the result
+  // at once, with the third photo still going up.
+  finish(reading.scan!.id, 'ready');
+  let synced = false;
+  void syncScans().then(() => (synced = true));
+  await settle();
+  expect(synced).toBe(true);
+  expect(readDraft(reading.id)?.receipt?.en_shop_name).toBe('Market');
+  expect(requests().slice(5)).toEqual([`GET ${reading.scan!.id}`, `DELETE ${reading.scan!.id}`]);
+
+  // The lost photo goes up again when the upload lane is free.
+  release(accept(slow));
+  await settle();
+  expect(requests().slice(7)).toEqual([`PUT ${replaced?.id}`]);
+  expect(readDraft(expired.id)?.scan).toMatchObject({ id: replaced?.id, status: 'queued' });
+});
 
 test('photos go up one at a time, newest first', async () => {
   const older = await createPhotoDraft(samplePhoto().uri);
