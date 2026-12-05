@@ -51,7 +51,7 @@ Run `npm start` for the Expo dev server, or `npm run ios` / `npm run android` fo
 - The first launch asks for every permission at once, camera then notifications, back to back (`utils/permissions.ts`).
   Never add another permission prompt anywhere; without access, link to Settings.
   `tests/permissions.test.ts` fails on any other permission request in `app/`, `components/` or `utils/`.
-  The home screen and the camera show nothing until both prompts are answered.
+  Until both prompts are answered, the home screen and the camera show their controls idle, with no camera feed and nothing that can be pressed or focused, so answering only brings the feed in and moves nothing.
   In Maestro flows, `launchApp` sets the camera before the launch and the iOS driver answers the notification prompt from `permissions.all`, so a flow's first step on the home screen waits for both answers.
 - Keep API schemas, receipt parsing, totals, split payloads, and currency formatting in `utils/receipt.ts`.
   Each item's `cost` already covers its full quantity.
