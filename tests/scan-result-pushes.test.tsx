@@ -1,0 +1,250 @@
+import {
+  act,
+  renderRouter,
+  screen,
+  waitFor,
+  type RenderRouterResult,
+} from 'expo-router/testing-library';
+import { router } from 'expo-router';
+import { uuid } from 'expo';
+import { randomUUID } from 'node:crypto';
+import NetInfo from '@react-native-community/netinfo';
+import { Alert, AppState, Text } from 'react-native';
+import type * as Notifications from 'expo-notifications';
+import { createPhotoDraft, listDrafts, readDraft, saveDraft } from '@/utils/receipt-inbox';
+import { receiptSchema } from '@/utils/receipt';
+import { prepareScan } from '@/utils/scan-request';
+import { uploadScan } from '@/utils/scan-sync';
+import RootLayout from '../app/_layout';
+import LoadingScreen from '../app/loading';
+import ReceiptDetailsScreen from '../app/receipt-details';
+import { samplePhoto, setupInboxFiles } from './support/inbox-files';
+
+// Scan-result pushes against the app as it runs: the real root layout, notification
+// lifecycle, waiting screen and details screen under the real router. Only the phone
+// is faked (its notifications, files and network), and the sync loop, whose answers
+// the tests save into the drafts themselves.
+
+const mockPhone = {
+  handler: null as Notifications.NotificationHandler | null,
+  tapped: null as ((response: Notifications.NotificationResponse) => void) | null,
+  // What Notification Center lists.
+  delivered: [] as Notifications.Notification[],
+};
+jest.mock('expo-notifications', () => ({
+  DEFAULT_ACTION_IDENTIFIER: 'open',
+  IosAuthorizationStatus: { PROVISIONAL: 3, EPHEMERAL: 4 },
+  AndroidImportance: { DEFAULT: 3, NONE: 0 },
+  SchedulableTriggerInputTypes: { DATE: 'date', CALENDAR: 'calendar' },
+  setNotificationHandler: (handler: Notifications.NotificationHandler | null) => {
+    mockPhone.handler = handler;
+  },
+  addNotificationResponseReceivedListener: (
+    listener: (response: Notifications.NotificationResponse) => void,
+  ) => {
+    mockPhone.tapped = listener;
+    return { remove: () => {} };
+  },
+  getLastNotificationResponse: () => null,
+  clearLastNotificationResponse: () => {},
+  getPresentedNotificationsAsync: () => Promise.resolve([...mockPhone.delivered]),
+  dismissNotificationAsync: (identifier: string) => {
+    mockPhone.delivered = mockPhone.delivered.filter(
+      ({ request }) => request.identifier !== identifier,
+    );
+    return Promise.resolve();
+  },
+}));
+// Push tokens have their own launch test; a native build registers none.
+jest.mock('expo', () => ({
+  ...jest.requireActual<typeof import('expo')>('expo'),
+  isRunningInExpoGo: () => false,
+}));
+jest.mock('expo-constants', () => ({
+  get expoConfig() {
+    return { extra: {} };
+  },
+}));
+jest.mock('expo-file-system', () =>
+  jest.requireActual<typeof import('./support/inbox-files')>('./support/inbox-files'),
+);
+jest.mock('@/utils/permissions', () => ({
+  requestPermissionsOnce: () => Promise.resolve(),
+  subscribeToPermissionRequest: () => () => {},
+}));
+jest.mock('@/utils/receipt-reminders', () => ({
+  ...jest.requireActual<typeof import('@/utils/receipt-reminders')>('@/utils/receipt-reminders'),
+  getReceiptReminderPermission: () => Promise.resolve('enabled'),
+  syncReceiptReminders: () => Promise.resolve(),
+}));
+jest.mock('@/utils/scan-sync', () => ({
+  ...jest.requireActual<typeof import('@/utils/scan-sync')>('@/utils/scan-sync'),
+  startScanSync: () => () => {},
+  uploadScan: jest.fn(),
+  syncScans: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock('@react-native-community/netinfo', () => ({
+  __esModule: true,
+  default: { fetch: jest.fn(), addEventListener: jest.fn(() => () => {}) },
+}));
+jest.mock('@react-native-community/datetimepicker', () => () => null);
+jest.mock('../app/camera', () => {
+  const { Text } = jest.requireActual<typeof import('react-native')>('react-native');
+  return { __esModule: true, default: () => <Text>Camera</Text> };
+});
+
+const receipt = (shop: string) =>
+  receiptSchema.parse({
+    receipt_items: [
+      { english_name: 'Tea', japanese_name: 'お茶', item_order: 1, cost: 100, quantity: 1 },
+    ],
+    en_shop_name: shop,
+    jp_shop_name: '店',
+    tax_percentage: 0,
+    total_amount: 100,
+    receipt_date: '2026-11-16T00:00:00Z',
+  });
+
+const routes = {
+  _layout: RootLayout,
+  index: () => <Text>Home</Text>,
+  loading: LoadingScreen,
+  inbox: () => <Text>Inbox</Text>,
+  'receipt-details': ReceiptDetailsScreen,
+};
+
+const push = (scanId: string, status = 'ready') =>
+  ({
+    date: 456,
+    request: {
+      identifier: `push-${scanId}`,
+      trigger: { type: 'push' },
+      content: {
+        title: 'Receipt ready',
+        body: 'Your receipt is ready to split.',
+        data: { type: 'scan-result', scanId, status },
+      },
+    },
+  }) as unknown as Notifications.Notification;
+const listed = () => mockPhone.delivered.map(({ request }) => request.identifier);
+
+// A push arrives as on iOS: the app decides how it shows while it is in front, and the
+// phone shows it by itself otherwise. Returns whether a banner dropped over the app.
+async function arrive(notification: Notifications.Notification) {
+  const behavior =
+    AppState.currentState === 'active'
+      ? await mockPhone.handler!.handleNotification(notification)
+      : { shouldShowBanner: false, shouldShowList: true };
+  if (behavior.shouldShowList) mockPhone.delivered.push(notification);
+  await act(async () => {});
+  return behavior.shouldShowBanner;
+}
+
+let appState: jest.SpiedFunction<typeof AppState.addEventListener>;
+async function leaveApp() {
+  AppState.currentState = 'background';
+  await act(() => appState.mock.lastCall![1]('background'));
+}
+async function comeBack() {
+  AppState.currentState = 'active';
+  await act(() => appState.mock.lastCall![1]('active'));
+}
+
+let view: RenderRouterResult;
+// The root stack's screens, bottom first, each receipt's details by its draft.
+function history() {
+  type State = { routes: { name: string; params?: { draftId?: string }; state?: State }[] };
+  let state = view.getRouterState() as State;
+  while (state.routes.length === 1 && state.routes[0].state) state = state.routes[0].state;
+  return state.routes.map(({ name, params }) =>
+    name === 'receipt-details' ? `details ${params?.draftId}` : name,
+  );
+}
+
+setupInboxFiles();
+const previousState = AppState.currentState;
+beforeEach(() => {
+  AppState.currentState = 'active';
+  appState = jest.spyOn(AppState, 'addEventListener');
+  mockPhone.delivered = [];
+  jest.spyOn(uuid, 'v4').mockImplementation(randomUUID);
+  jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  // The details screen finds no Settle Up groups.
+  jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue({ ok: true, json: () => Promise.resolve({ items: [] }) } as Response);
+  jest
+    .mocked(NetInfo.fetch)
+    .mockResolvedValue({ isConnected: true } as Awaited<ReturnType<typeof NetInfo.fetch>>);
+  jest.mocked(uploadScan).mockResolvedValue('sent');
+});
+afterEach(() => {
+  AppState.currentState = previousState;
+  jest.restoreAllMocks();
+});
+
+// Receipt A on its waiting screen, being read, with receipt B scanned earlier.
+async function waitOnA() {
+  const b = await createPhotoDraft(samplePhoto().uri);
+  saveDraft({ ...b, receipt: receipt('Shop B') });
+  view = await renderRouter(routes, { initialUrl: '/' });
+  await act(() => router.push(prepareScan({ photoUri: samplePhoto().uri })));
+  await waitFor(() => expect(uploadScan).toHaveBeenCalled());
+  const a = listDrafts().find((draft) => draft.id !== b.id)!;
+  await act(() => saveDraft({ ...a, scan: { ...a.scan!, status: 'queued' } }));
+  expect(screen.getByText('Reading receipt')).toBeOnTheScreen();
+  return { a: { id: a.id, scanId: a.scan!.id }, b: { id: b.id, scanId: b.scan!.id } };
+}
+// The sync loop saves a result into its draft.
+const saveResult = (draftId: string, shop: string) =>
+  act(() => saveDraft({ ...readDraft(draftId)!, receipt: receipt(shop) }));
+
+test('a push for the receipt on screen is not shown or listed, on its waiting screen or on its details', async () => {
+  const { a, b } = await waitOnA();
+  expect(await arrive(push(a.scanId))).toBe(false);
+  expect(listed()).toEqual([]);
+
+  // A poll saves the result before the push arrives, so the details are already open.
+  await saveResult(a.id, 'Shop A');
+  await waitFor(() => expect(screen.getByText('Shop A')).toBeOnTheScreen());
+  expect(history()).toEqual(['index', `details ${a.id}`]);
+  expect(await arrive(push(a.scanId))).toBe(false);
+  expect(listed()).toEqual([]);
+
+  // Another receipt's push still shows over it.
+  expect(await arrive(push(b.scanId))).toBe(true);
+  expect(listed()).toEqual([`push-${b.scanId}`]);
+});
+
+// The poll is ahead of the push by a second or two, in which the phone can be locked.
+test.each([
+  [
+    'waiting screen',
+    'failed',
+    async (draftId: string) => {
+      const draft = readDraft(draftId)!;
+      await act(() => saveDraft({ ...draft, scan: { ...draft.scan!, status: 'failed' } }));
+      expect(screen.getByText('Couldn’t finish scanning')).toBeOnTheScreen();
+    },
+  ],
+  [
+    'details',
+    'ready',
+    async (draftId: string) => {
+      await saveResult(draftId, 'Shop A');
+      await waitFor(() => expect(screen.getByText('Shop A')).toBeOnTheScreen());
+    },
+  ],
+] as const)(
+  'a push shown while the app was away is cleared on return to its receipt’s %s',
+  async (_, status, showResult) => {
+    const { a, b } = await waitOnA();
+    await showResult(a.id);
+    await leaveApp();
+    await arrive(push(a.scanId, status));
+    await arrive(push(b.scanId));
+    expect(listed()).toEqual([`push-${a.scanId}`, `push-${b.scanId}`]);
+    await comeBack();
+    expect(listed()).toEqual([`push-${b.scanId}`]);
+  },
+);

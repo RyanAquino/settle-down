@@ -14,7 +14,7 @@ import {
   saveDraft,
   type DraftScan,
 } from '@/utils/receipt-inbox';
-import { setActiveReceiptDraft, setScanWaitingScreen } from '@/utils/receipt-reminder-lifecycle';
+import { setActiveReceiptDraft } from '@/utils/receipt-reminder-lifecycle';
 import { pendingScanDeletes } from '@/utils/scan-deletes';
 import { dismissScanNotifications } from '@/utils/scan-notifications';
 import { prepareScan } from '@/utils/scan-request';
@@ -33,7 +33,6 @@ jest.mock('expo-file-system', () =>
 );
 jest.mock('@/utils/receipt-reminder-lifecycle', () => ({
   setActiveReceiptDraft: jest.fn(),
-  setScanWaitingScreen: jest.fn(() => jest.fn()),
 }));
 jest.mock('@/utils/scan-notifications', () => ({ dismissScanNotifications: jest.fn() }));
 // The screen drives these; the sync loop's own tests cover the network.
@@ -149,7 +148,6 @@ test('a new photo is saved, uploaded under its scan, and opens its result once i
   const [draft] = listDrafts();
   expect(uploadScan).toHaveBeenCalledWith(draft.id, 3);
   expect(setActiveReceiptDraft).toHaveBeenCalledWith(draft.id);
-  expect(setScanWaitingScreen).toHaveBeenCalledWith(draft.id);
   expect(dismissScanNotifications).toHaveBeenCalledWith([draft.scan?.id]);
   expect(router.replace).not.toHaveBeenCalled();
 

@@ -7,6 +7,7 @@ import { observeReminderPresentation } from '@/utils/verify-reminder-presentatio
 import { listDrafts, readDraft, subscribeToInbox } from '@/utils/receipt-inbox';
 import { subscribeToPermissionRequest } from '@/utils/permissions';
 import {
+  dismissScanNotifications,
   parseScanResult,
   pushAvailable,
   registerPushToken,
@@ -26,7 +27,6 @@ const native = Platform.OS === 'android' || Platform.OS === 'ios';
 type Permission = Awaited<ReturnType<typeof getReceiptReminderPermission>>;
 let permission: Permission = 'undetermined';
 let focused: { id: string } | null = null;
-let waiting: { id: string } | null = null;
 let pushRegistered = false;
 let registering: Promise<void> | null = null;
 const listeners = new Set<() => void>();
@@ -40,20 +40,12 @@ export function getReminderPermissionSnapshot() {
   return permission;
 }
 
+// The receipt on screen, on its waiting screen or on its details, while that screen is on top.
 export function setActiveReceiptDraft(id: string) {
   const screen = { id };
   focused = screen;
   return () => {
     if (focused === screen) focused = null;
-  };
-}
-
-// The loading screen of a receipt whose scan someone is waiting on.
-export function setScanWaitingScreen(id: string) {
-  const screen = { id };
-  waiting = screen;
-  return () => {
-    if (waiting === screen) waiting = null;
   };
 }
 
@@ -122,17 +114,23 @@ function currentDraft() {
   return AppState.currentState === 'active' ? (focused?.id ?? null) : null;
 }
 
-// The receipt this scan belongs to is open on its loading screen, which shows the result itself.
-function waitingOn(scanId: string) {
-  if (AppState.currentState !== 'active' || !waiting) return false;
-  return readDraft(waiting.id)?.scan?.id === scanId;
+// The scan a receipt's own screen answers for: its waiting screen shows the result as
+// soon as it is saved, and its details are that result.
+const scanOf = (draftId: string | null) => (draftId ? readDraft(draftId)?.scan?.id : undefined);
+
+// The phone showed this receipt's push while the app was away. Back in the app with the
+// receipt still on screen, the push has nothing left to say.
+function dismissScanOnScreen() {
+  const scanId = scanOf(focused?.id ?? null);
+  if (scanId) void dismissScanNotifications([scanId]);
 }
 
 function presentation({ request }: Notifications.Notification) {
   const scan = parseScanResult(request.content.data);
   if (scan) {
     void syncScans().catch(reportReminderError);
-    return visibility(!waitingOn(scan.scanId));
+    // Hidden, and so never listed, while its receipt is on screen.
+    return visibility(scan.scanId !== scanOf(currentDraft()));
   }
   const original = parseReceiptReminder(request.content.data);
   if (!original) return visibility(false);
@@ -166,7 +164,9 @@ export function startReceiptReminders(navigate: (href: Href) => void) {
     synchronize();
   }
   const state = AppState.addEventListener('change', (next) => {
-    if (next === 'active') resume();
+    if (next !== 'active') return;
+    resume();
+    dismissScanOnScreen();
   });
   // The first-launch request has its answers, which may have allowed notifications.
   const answered = subscribeToPermissionRequest(resume);

@@ -8,7 +8,11 @@ import {
 } from '@/utils/verify-reminder-presentation';
 import { subscribeToPermissionRequest } from '@/utils/permissions';
 import { listDrafts, readDraft, subscribeToInbox, type ReceiptDraft } from '@/utils/receipt-inbox';
-import { pushAvailable, registerPushToken } from '@/utils/scan-notifications';
+import {
+  dismissScanNotifications,
+  pushAvailable,
+  registerPushToken,
+} from '@/utils/scan-notifications';
 import { pendingScan } from '@/utils/scan-request';
 import { syncScans } from '@/utils/scan-sync';
 import {
@@ -23,7 +27,6 @@ import {
   getReminderPermissionSnapshot,
   openReminderSettings,
   setActiveReceiptDraft,
-  setScanWaitingScreen,
   startReceiptReminders,
 } from '@/utils/receipt-reminder-lifecycle';
 
@@ -51,6 +54,7 @@ jest.mock('@/utils/scan-notifications', () => ({
   ...jest.requireActual<typeof import('@/utils/scan-notifications')>('@/utils/scan-notifications'),
   pushAvailable: jest.fn(() => false),
   registerPushToken: jest.fn(),
+  dismissScanNotifications: jest.fn(),
 }));
 jest.mock('@/utils/receipt-reminders', () => ({
   requestNotificationPermission: jest.fn(async () => {}),
@@ -314,7 +318,7 @@ test('a push for a receipt already scanned opens its details, and a stale one sa
   });
 });
 
-test('a scan result shows unless its receipt’s loading screen is open, and checks scans at once', async () => {
+test('a scan result shows unless its receipt is on screen, and checks scans at once', async () => {
   parse.mockReturnValue(null);
   const previousState = AppState.currentState;
   AppState.currentState = 'active';
@@ -322,14 +326,19 @@ test('a scan result shows unless its receipt’s loading screen is open, and che
   const handle = jest.mocked(Notifications.setNotificationHandler).mock.lastCall![0]!
     .handleNotification;
   const push = scanPush('ready').notification;
+  const hidden = { shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false };
   try {
     jest.mocked(readDraft).mockReturnValue(scanDraft({}));
     expect((await handle(push)).shouldShowBanner).toBe(true);
     expect(syncScans).toHaveBeenCalledTimes(1);
 
-    const leave = setScanWaitingScreen('draft-1');
-    const waiting = await handle(push);
-    expect(waiting).toMatchObject({ shouldShowBanner: false, shouldShowList: false });
+    // Its waiting screen shows the result itself.
+    const leave = setActiveReceiptDraft('draft-1');
+    expect(await handle(push)).toMatchObject(hidden);
+    expect(readDraft).toHaveBeenLastCalledWith('draft-1');
+    // The poll saved the result first and the details are open: the push has nothing to add.
+    jest.mocked(readDraft).mockReturnValue(scanDraft({}, true));
+    expect(await handle(push)).toMatchObject(hidden);
     // The open receipt was retaken, so this push is about a photo it no longer shows.
     jest.mocked(readDraft).mockReturnValue(scanDraft({ id: otherScanId }));
     expect((await handle(push)).shouldShowBanner).toBe(true);
@@ -339,11 +348,36 @@ test('a scan result shows unless its receipt’s loading screen is open, and che
     AppState.currentState = 'active';
     leave();
     expect((await handle(push)).shouldShowBanner).toBe(true);
-    expect(syncScans).toHaveBeenCalledTimes(5);
+    expect(syncScans).toHaveBeenCalledTimes(6);
   } finally {
     AppState.currentState = previousState;
     stop?.();
   }
+});
+
+test('coming back to the app clears the push of the receipt on screen, and no other', () => {
+  const listen = jest.spyOn(AppState, 'addEventListener');
+  const stop = startReceiptReminders(jest.fn());
+  const comeBack = () => listen.mock.lastCall![1]('active');
+  comeBack();
+  expect(dismissScanNotifications).not.toHaveBeenCalled();
+
+  // The phone showed the push while the app was away, with this receipt left open.
+  jest.mocked(readDraft).mockReturnValue(scanDraft({}, true));
+  const leave = setActiveReceiptDraft('draft-1');
+  listen.mock.lastCall![1]('background');
+  expect(dismissScanNotifications).not.toHaveBeenCalled();
+  comeBack();
+  expect(readDraft).toHaveBeenLastCalledWith('draft-1');
+  expect(jest.mocked(dismissScanNotifications).mock.calls).toEqual([[[scanId]]]);
+
+  // A receipt saved before background scans has no scan, and so no push.
+  jest.mocked(readDraft).mockReturnValue({ id: 'draft-1', receipt: {} } as ReceiptDraft);
+  comeBack();
+  leave();
+  comeBack();
+  expect(dismissScanNotifications).toHaveBeenCalledTimes(1);
+  stop?.();
 });
 
 test('push tokens register once per launch where push can arrive, after permission is granted', async () => {

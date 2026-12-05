@@ -18,7 +18,7 @@ import {
   saveDraft,
 } from '@/utils/receipt-inbox';
 import { receiptSchema } from '@/utils/receipt';
-import { setScanWaitingScreen } from '@/utils/receipt-reminder-lifecycle';
+import { setActiveReceiptDraft } from '@/utils/receipt-reminder-lifecycle';
 import { prepareScan } from '@/utils/scan-request';
 import { uploadScan, type UploadOutcome } from '@/utils/scan-sync';
 import LoadingScreen from '../app/loading';
@@ -37,7 +37,6 @@ jest.mock('expo-file-system', () =>
 );
 jest.mock('@/utils/receipt-reminder-lifecycle', () => ({
   setActiveReceiptDraft: jest.fn(() => jest.fn()),
-  setScanWaitingScreen: jest.fn(() => jest.fn()),
 }));
 jest.mock('@/utils/scan-notifications', () => ({ dismissScanNotifications: jest.fn() }));
 jest.mock('@/utils/scan-sync', () => ({
@@ -207,15 +206,15 @@ test('a saved photo whose upload fails under another receipt goes back to the in
 });
 
 test('a result that arrives under another receipt opens once its waiting screen is back', async () => {
-  const stopWaiting = jest.fn();
-  jest.mocked(setScanWaitingScreen).mockReturnValueOnce(stopWaiting);
+  const offScreen = jest.fn();
+  jest.mocked(setActiveReceiptDraft).mockReturnValueOnce(offScreen);
   const draft = await waitOnNewPhoto();
   await act(() => saveDraft({ ...draft, scan: { ...draft.scan!, status: 'queued' } }));
   expect(screen.getByText('Reading receipt')).toBeOnTheScreen();
-  expect(setScanWaitingScreen).toHaveBeenCalledWith(draft.id);
+  expect(setActiveReceiptDraft).toHaveBeenCalledWith(draft.id);
   // A tap on another receipt's push opens it, and this receipt's push may show again.
   await openOtherReceipt();
-  expect(stopWaiting).toHaveBeenCalledTimes(1);
+  expect(offScreen).toHaveBeenCalledTimes(1);
 
   await act(() => saveDraft({ ...readDraft(draft.id)!, receipt: receiptSchema.parse(receipt) }));
   expect(history()).toEqual(['index', 'loading', 'receipt-details']);

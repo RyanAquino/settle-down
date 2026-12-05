@@ -85,7 +85,9 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
 - `utils/scan-notifications.ts` parses `scan-result` pushes, registers the Expo push token and dismisses one receipt's delivered notifications.
   Push is available only on iOS in Expo Go (`pushAvailable`); native builds set `enableRemoteNotifications: false` and have no FCM config.
 - `utils/receipt-reminder-lifecycle.ts` owns the notification handler for both reminders and scan results.
-  It hides a scan-result banner only while that receipt's loading screen is open, and routes taps from a cold start and a running app through one lookup.
+  It hides a scan-result push, banner, sound and Notification Center entry, while its receipt is on screen: on the loading screen, and on the details, which a poll can open a moment before the push arrives.
+  On return to the app it dismisses the push the phone showed meanwhile for the receipt still on screen.
+  It routes taps from a cold start and a running app through one lookup.
   It registers the push token whenever notifications are allowed, however they were allowed: after the first-launch request answers, or on return to the app from Settings.
   That happens once per launch, and again after notifications are turned off and on.
 

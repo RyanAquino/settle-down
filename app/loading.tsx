@@ -16,7 +16,6 @@ import {
   type ReceiptDraft,
 } from '@/utils/receipt-inbox';
 import { confirmDiscardDraft } from '@/utils/discard-draft';
-import { setScanWaitingScreen } from '@/utils/receipt-reminder-lifecycle';
 import { dismissScanNotifications } from '@/utils/scan-notifications';
 import { retakeScan, retryScan, syncScans, uploadScan } from '@/utils/scan-sync';
 import { useActiveReceiptDraft } from '@/utils/use-active-receipt-draft';
@@ -98,16 +97,14 @@ function ScanReceipt({ id }: { id: string }) {
     useCallback(() => {
       setFocused(true);
       onTop.current = true;
-      const stopWaiting = draftId ? setScanWaitingScreen(draftId) : undefined;
       const handle = whenBack.current;
       whenBack.current = null;
       handle?.();
       return () => {
         setFocused(false);
         onTop.current = false;
-        stopWaiting?.();
       };
-    }, [draftId]),
+    }, []),
   );
   useEffect(() => {
     mounted.current = true;
