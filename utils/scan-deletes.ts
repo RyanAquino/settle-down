@@ -1,5 +1,6 @@
-import { File, Paths } from 'expo-file-system';
+import { Paths } from 'expo-file-system';
 import { z } from 'zod';
+import { readSnapshot, writeSnapshot } from '@/utils/snapshot';
 
 // Scans the backend should forget: their result is saved, or their receipt was
 // submitted, discarded or retaken. A delete that cannot reach the server waits
@@ -7,23 +8,14 @@ import { z } from 'zod';
 // a list that keeps failing only holds the most recent ones.
 const limit = 100;
 const ids = z.array(z.uuid());
-const file = () => new File(Paths.document, 'scan-deletes.json');
+const files = {
+  current: 'scan-deletes.json',
+  previous: 'scan-deletes-previous.json',
+  next: 'scan-deletes-next.json',
+};
 
-function read(): string[] {
-  const current = file();
-  if (!current.exists) return [];
-  try {
-    return ids.parse(JSON.parse(current.textSync()));
-  } catch {
-    return [];
-  }
-}
-
-function write(list: string[]) {
-  const next = new File(Paths.document, 'scan-deletes-next.json');
-  next.writeSync(JSON.stringify(list));
-  next.moveSync(file(), { overwrite: true });
-}
+const read = () => readSnapshot(Paths.document, files, (stored) => ids.parse(stored)) ?? [];
+const write = (list: string[]) => writeSnapshot(Paths.document, files, list);
 
 export function queueScanDelete(id: string) {
   const list = read().filter((queued) => queued !== id);

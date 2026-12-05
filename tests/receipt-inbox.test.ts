@@ -16,7 +16,7 @@ import {
 } from '@/utils/receipt-inbox';
 import type { ReceiptAllocation } from '@/utils/receipt';
 import { pendingScanDeletes, queueScanDelete, settleScanDelete } from '@/utils/scan-deletes';
-import { Directory, File, Paths, samplePhoto, setupInboxFiles } from './support/inbox-files';
+import { Directory, File, Paths, disk, samplePhoto, setupInboxFiles } from './support/inbox-files';
 
 jest.mock('expo-file-system', () =>
   jest.requireActual<typeof import('./support/inbox-files')>('./support/inbox-files'),
@@ -273,9 +273,69 @@ test('pending scan deletes are kept once each, newest last, and survive a corrup
   for (let index = 0; index < 120; index++) queueScanDelete(randomUUID());
   expect(pendingScanDeletes()).toHaveLength(100);
   expect(pendingScanDeletes()).not.toContain(first);
+  // An unreadable list falls back to the complete one before it.
+  const [oldest, ...rest] = pendingScanDeletes();
+  queueScanDelete(oldest);
   new File(Paths.document, 'scan-deletes.json').writeSync('not json');
+  expect(pendingScanDeletes()).toEqual([oldest, ...rest]);
+  new File(Paths.document, 'scan-deletes-previous.json').writeSync('["not-a-uuid"]');
   expect(pendingScanDeletes()).toEqual([]);
   expect(() => queueScanDelete('../outside')).toThrow();
+});
+
+// Stops the app before its n-th change to the disk, as a kill would, and says whether it did.
+function stopAtChange(n: number, write: () => void) {
+  let changes = 0;
+  const stop = jest.spyOn(disk, 'beforeChange').mockImplementation(() => {
+    if (++changes === n) throw new Error('The app was stopped');
+  });
+  try {
+    write();
+    return false;
+  } catch {
+    return true;
+  } finally {
+    stop.mockRestore();
+  }
+}
+
+test('stopped at any point while the pending scan deletes are saved, the app keeps the list', () => {
+  const [first, second, third] = [randomUUID(), randomUUID(), randomUUID()];
+  queueScanDelete(first);
+  queueScanDelete(second);
+  // Replacing the list takes several changes to the disk, and overwriting a file is
+  // itself two: the old one is deleted before the new one is moved in.
+  let stops = 0;
+  while (stopAtChange(stops + 1, () => queueScanDelete(third))) {
+    stops++;
+    // The next launch finds the list from before the write: never an empty one.
+    expect([stops, pendingScanDeletes()]).toEqual([stops, [first, second]]);
+  }
+  expect(stops).toBeGreaterThanOrEqual(3);
+  expect(pendingScanDeletes()).toEqual([first, second, third]);
+
+  // A delete that reached the server is taken off the same way.
+  stops = 0;
+  while (stopAtChange(stops + 1, () => settleScanDelete(first))) {
+    stops++;
+    expect([stops, pendingScanDeletes()]).toEqual([stops, [first, second, third]]);
+  }
+  expect(stops).toBeGreaterThanOrEqual(3);
+  expect(pendingScanDeletes()).toEqual([second, third]);
+});
+
+test('stopped at any point while a draft is saved, the app reopens it as it was before or after', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const queued: ReceiptDraft = { ...draft, scan: { ...draft.scan!, status: 'queued' } };
+  saveDraft(queued);
+  const failed: ReceiptDraft = { ...draft, scan: { ...draft.scan!, status: 'failed' } };
+  let stops = 0;
+  while (stopAtChange(stops + 1, () => saveDraft(failed))) {
+    stops++;
+    expect([stops, readDraft(draft.id)]).toEqual([stops, queued]);
+  }
+  expect(stops).toBeGreaterThanOrEqual(3);
+  expect(readDraft(draft.id)).toEqual(failed);
 });
 
 test('removing a draft while the inbox listens and lists drafts still succeeds', async () => {
