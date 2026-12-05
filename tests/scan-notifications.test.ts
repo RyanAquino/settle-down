@@ -68,22 +68,25 @@ test('the push token goes to the backend under the EAS project', async () => {
   jest
     .mocked(Notifications.getExpoPushTokenAsync)
     .mockResolvedValue({ type: 'expo', data: 'ExponentPushToken[abc]' });
-  jest.mocked(putPushToken).mockResolvedValue(true);
-  expect(await registerPushToken()).toBe(true);
+  jest.mocked(putPushToken).mockResolvedValue({ kind: 'registered' });
+  expect(await registerPushToken()).toEqual({ kind: 'registered' });
   expect(Notifications.getExpoPushTokenAsync).toHaveBeenCalledWith({ projectId: project });
   expect(putPushToken).toHaveBeenCalledWith('ExponentPushToken[abc]');
 
-  jest.mocked(putPushToken).mockResolvedValue(false);
-  expect(await registerPushToken()).toBe(false);
+  // The backend's answer is passed on as it is, with the wait it asked for.
+  jest.mocked(putPushToken).mockResolvedValue({ kind: 'busy', retryAfterMs: 5000 });
+  expect(await registerPushToken()).toEqual({ kind: 'busy', retryAfterMs: 5000 });
+  jest.mocked(putPushToken).mockResolvedValue({ kind: 'error' });
+  expect(await registerPushToken()).toEqual({ kind: 'error' });
 
   const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
   jest.mocked(Notifications.getExpoPushTokenAsync).mockRejectedValue(new Error('No APNs token'));
-  expect(await registerPushToken()).toBe(false);
+  expect(await registerPushToken()).toEqual({ kind: 'error' });
   expect(warn).toHaveBeenCalledTimes(1);
 
   jest.mocked(isRunningInExpoGo).mockReturnValue(false);
   jest.mocked(Notifications.getExpoPushTokenAsync).mockClear();
-  expect(await registerPushToken()).toBe(false);
+  expect(await registerPushToken()).toEqual({ kind: 'error' });
   expect(Notifications.getExpoPushTokenAsync).not.toHaveBeenCalled();
 });
 

@@ -37,6 +37,14 @@ export type DeleteResponse =
   // Not known to have reached the backend: offline, a timeout, anyone else's answer.
   | { kind: 'error' };
 
+export type PushTokenResponse =
+  // The backend has this installation's token.
+  | { kind: 'registered' }
+  // 503 or 429: the backend asked to wait before trying again.
+  | { kind: 'busy'; retryAfterMs: number }
+  // Not known to have reached the backend: offline, a timeout, any other answer.
+  | { kind: 'error' };
+
 // How long a status check, a delete or a push-token registration may take, from
 // sending it to the end of its answer.
 const requestTimeout = 15_000;
@@ -189,10 +197,13 @@ export async function deleteScan(scanId: string): Promise<DeleteResponse> {
   return { kind: 'error' };
 }
 
-export async function putPushToken(token: string) {
-  if (!apiBaseUrl) return false;
+// Registers where this installation's scan results are pushed. Like the scan routes,
+// the backend can ask to wait first, and says for how long.
+export async function putPushToken(token: string): Promise<PushTokenResponse> {
+  if (!apiBaseUrl) return { kind: 'error' };
+  let answer: ApiAnswer;
   try {
-    const answer = await apiRequest(
+    answer = await apiRequest(
       `${apiBaseUrl}/api/v1/receipts/push-token`,
       {
         method: 'PUT',
@@ -201,8 +212,9 @@ export async function putPushToken(token: string) {
       },
       requestTimeout,
     );
-    return answer.ok;
   } catch {
-    return false;
+    return { kind: 'error' };
   }
+  if (answer.status === 429 || answer.status === 503) return busy(answer);
+  return { kind: answer.ok ? 'registered' : 'error' };
 }

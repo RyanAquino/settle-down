@@ -76,6 +76,10 @@ jest.mock('@/utils/receipt-reminders', () => ({
   receiptReminderForPresentation: jest.fn(),
 }));
 
+// How a push token registration ends: the backend has the token, or it does not.
+const registered = { kind: 'registered' } as const;
+const notRegistered = { kind: 'error' } as const;
+
 const source = { type: 'receipt-reminder', draftIds: '["a","b"]' };
 const updated = {
   title: 'Receipt reminder',
@@ -437,7 +441,7 @@ test('push tokens register once per launch where push can arrive, after permissi
   stop?.();
 
   jest.mocked(pushAvailable).mockReturnValue(true);
-  jest.mocked(registerPushToken).mockResolvedValueOnce(false).mockResolvedValue(true);
+  jest.mocked(registerPushToken).mockResolvedValueOnce(notRegistered).mockResolvedValue(registered);
   stop = startReceiptReminders(tapRouter());
   await flush();
   expect(registerPushToken).toHaveBeenCalledTimes(1);
@@ -468,7 +472,7 @@ test('a receipt saved or left for later keeps its reminders in step through the 
 test('notifications allowed at the first-launch prompt register the push token once, with no resume needed', async () => {
   const listen = jest.spyOn(AppState, 'addEventListener');
   jest.mocked(pushAvailable).mockReturnValue(true);
-  jest.mocked(registerPushToken).mockResolvedValue(true);
+  jest.mocked(registerPushToken).mockResolvedValue(registered);
   jest.mocked(getReceiptReminderPermission).mockResolvedValue('undetermined');
   const stop = startReceiptReminders(tapRouter());
   await flush();
@@ -493,7 +497,7 @@ test('notifications allowed at the first-launch prompt register the push token o
 test('notifications turned on in Settings register on return to the app, and again after being turned off and on', async () => {
   const listen = jest.spyOn(AppState, 'addEventListener');
   jest.mocked(pushAvailable).mockReturnValue(true);
-  jest.mocked(registerPushToken).mockResolvedValue(true);
+  jest.mocked(registerPushToken).mockResolvedValue(registered);
   jest.mocked(getReceiptReminderPermission).mockResolvedValue('denied');
   const stop = startReceiptReminders(tapRouter());
   await flush();
@@ -517,11 +521,11 @@ test('notifications turned on in Settings register on return to the app, and aga
 test('a registration that finishes after notifications were turned off registers again once they are back on', async () => {
   const listen = jest.spyOn(AppState, 'addEventListener');
   jest.mocked(pushAvailable).mockReturnValue(true);
-  let finish!: (registered: boolean) => void;
+  let finish!: () => void;
   jest
     .mocked(registerPushToken)
-    .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
-    .mockResolvedValue(true);
+    .mockImplementationOnce(() => new Promise((resolve) => (finish = () => resolve(registered))))
+    .mockResolvedValue(registered);
   jest.mocked(getReceiptReminderPermission).mockResolvedValue('denied');
   const stop = startReceiptReminders(tapRouter());
   await flush();
@@ -533,7 +537,7 @@ test('a registration that finishes after notifications were turned off registers
   await resume('enabled');
   expect(registerPushToken).toHaveBeenCalledTimes(1);
   await resume('denied');
-  finish(true);
+  finish();
   await flush();
   await resume('enabled');
   expect(registerPushToken).toHaveBeenCalledTimes(2);
@@ -545,7 +549,7 @@ test('a registration that finishes after notifications were turned off registers
 async function launchUnregistered() {
   jest.useFakeTimers();
   jest.mocked(pushAvailable).mockReturnValue(true);
-  jest.mocked(registerPushToken).mockResolvedValue(false);
+  jest.mocked(registerPushToken).mockResolvedValue(notRegistered);
   jest.mocked(getReceiptReminderPermission).mockResolvedValue('denied');
   startReceiptReminders(tapRouter())?.();
   await jest.advanceTimersByTimeAsync(0);
@@ -572,7 +576,7 @@ function holdRegistration() {
   let fail!: () => void;
   jest
     .mocked(registerPushToken)
-    .mockImplementationOnce(() => new Promise((resolve) => (fail = () => resolve(false))));
+    .mockImplementationOnce(() => new Promise((resolve) => (fail = () => resolve(notRegistered))));
   return () => fail();
 }
 // Whether the next registration goes out exactly this long after the last one failed.
@@ -597,7 +601,7 @@ describe('a push token registration that fails', () => {
     expect(registerPushToken).toHaveBeenCalledTimes(1);
     for (const seconds of [5, 10, 20, 40, 80, 160, 300, 300]) await expectNextAfter(seconds);
 
-    jest.mocked(registerPushToken).mockResolvedValue(true);
+    jest.mocked(registerPushToken).mockResolvedValue(registered);
     await expectNextAfter(300);
     await jest.advanceTimersByTimeAsync(24 * 60 * 60_000);
     await app.appState('active');
@@ -669,6 +673,36 @@ describe('a push token registration that fails', () => {
     expect(jest.mocked(NetInfo.addEventListener).mock.results.at(-1)?.value).toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(60 * 60_000);
     expect(registerPushToken).toHaveBeenCalledTimes(2);
+  });
+
+  test('keeps the wait the backend asked for, through its own waits, a return to the app and a reconnect', async () => {
+    const busy = (seconds: number) => ({ kind: 'busy', retryAfterMs: seconds * 1000 }) as const;
+    const app = await launchUnregistered();
+    // Asked to wait longer than the 5 seconds it would wait by itself.
+    jest.mocked(registerPushToken).mockResolvedValueOnce(busy(60));
+    await expectNextAfter(5);
+    await jest.advanceTimersByTimeAsync(20_000);
+    await app.appState('background');
+    await app.appState('active');
+    await app.connection(false);
+    await app.connection(true);
+    expect(registerPushToken).toHaveBeenCalledTimes(2);
+    await expectNextAfter(40);
+
+    // The way back started its own waits over, and a shorter wait asked for changes none.
+    jest.mocked(registerPushToken).mockResolvedValueOnce(busy(1));
+    await expectNextAfter(5);
+    await expectNextAfter(10);
+
+    // A wait still running when the lifecycle stops is not carried into the next start.
+    jest.mocked(registerPushToken).mockResolvedValueOnce(busy(600));
+    await expectNextAfter(20);
+    app.stop?.();
+    const sent = jest.mocked(registerPushToken).mock.calls.length;
+    const next = startReceiptReminders(tapRouter());
+    await jest.advanceTimersByTimeAsync(0);
+    expect(registerPushToken).toHaveBeenCalledTimes(sent + 1);
+    next?.();
   });
 
   test('never starts in a build without a backend', async () => {

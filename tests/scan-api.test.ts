@@ -94,7 +94,7 @@ test('every scan and push-token request names this installation the same way', a
   });
   expect(await getScan(scanId)).toEqual({ kind: 'scan', scan: unfinished('processing') });
   expect(await deleteScan(scanId)).toEqual({ kind: 'done' });
-  expect(await putPushToken('ExponentPushToken[abc]')).toBe(true);
+  expect(await putPushToken('ExponentPushToken[abc]')).toEqual({ kind: 'registered' });
 
   const [put, get, remove, token] = calls(fetch);
   const scanUrl = `https://test.invalid/api/v1/receipts/scans/${scanId}`;
@@ -332,10 +332,31 @@ test('network failures and refusals leave deletes and tokens for later', async (
     .mockRejectedValueOnce(new Error('offline'))
     .mockRejectedValueOnce(new Error('offline'));
   expect(await deleteScan(scanId)).toEqual({ kind: 'error' });
-  expect(await putPushToken('ExponentPushToken[abc]')).toBe(false);
-  expect(await putPushToken('ExponentPushToken[abc]')).toBe(false);
+  expect(await putPushToken('ExponentPushToken[abc]')).toEqual({ kind: 'error' });
+  expect(await putPushToken('ExponentPushToken[abc]')).toEqual({ kind: 'error' });
   expect(await getScan(scanId)).toEqual({ kind: 'error' });
 });
+
+test.each([503, 429])(
+  'a push token answered %i is to be sent again after its Retry-After',
+  async (status) => {
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        answer(status, { detail: 'Try again shortly.' }, { 'Retry-After': '5' }),
+      )
+      .mockResolvedValueOnce(answer(status));
+    expect(await putPushToken('ExponentPushToken[abc]')).toEqual({
+      kind: 'busy',
+      retryAfterMs: 5000,
+    });
+    // With no Retry-After, ten seconds, as for a scan.
+    expect(await putPushToken('ExponentPushToken[abc]')).toEqual({
+      kind: 'busy',
+      retryAfterMs: 10_000,
+    });
+  },
+);
 
 test('a build without a backend URL makes no requests', async () => {
   jest.replaceProperty(api, 'apiBaseUrl', undefined);
@@ -343,7 +364,7 @@ test('a build without a backend URL makes no requests', async () => {
   expect(await putScan(scanId, 'file:///inbox/photo.jpg', capturedAt)).toEqual({ kind: 'error' });
   expect(await getScan(scanId)).toEqual({ kind: 'error' });
   expect(await deleteScan(scanId)).toEqual({ kind: 'error' });
-  expect(await putPushToken('ExponentPushToken[abc]')).toBe(false);
+  expect(await putPushToken('ExponentPushToken[abc]')).toEqual({ kind: 'error' });
   expect(fetch).not.toHaveBeenCalled();
 });
 

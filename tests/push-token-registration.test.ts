@@ -79,8 +79,9 @@ jest.mock('@/utils/scan-sync', () => ({ syncScans: () => Promise.resolve() }));
 const requests: { url: string; method?: string; headers?: unknown; body?: unknown }[] = [];
 // How the backend answers each PUT /push-token in turn; 204 once these run out.
 let answers: (() => Promise<Response>)[] = [];
-const unavailable = () =>
-  Promise.resolve(new Response(null, { status: 503, headers: { 'Retry-After': '5' } }));
+const refusal = (status: number, retryAfter: string) => () =>
+  Promise.resolve(new Response(null, { status, headers: { 'Retry-After': retryAfter } }));
+const unavailable = refusal(503, '5');
 const unreachable = () => Promise.reject(new TypeError('Network request failed'));
 const silent = () => new Promise<Response>(() => {});
 
@@ -226,6 +227,38 @@ describe('a registration the server did not take', () => {
     expect(mockDevice.prompts).toBe(0);
     app.stop?.();
   });
+
+  test.each([503, 429])(
+    'answered %i, is never sent again before the wait the server asked for is over',
+    async (status) => {
+      answers = [refusal(status, '60'), refusal(status, '120')];
+      const app = await launchAllowed();
+      expect(pushTokenPuts()).toHaveLength(1);
+
+      // Left to its own waits, it would go out again after 5 seconds.
+      await jest.advanceTimersByTimeAsync(30_000);
+      expect(pushTokenPuts()).toHaveLength(1);
+      // Coming back to the app, or back online, sends at once only when nothing was asked.
+      listen.mock.lastCall![1]('active');
+      await jest.advanceTimersByTimeAsync(0);
+      connection(false);
+      connection(true);
+      await jest.advanceTimersByTimeAsync(29_999);
+      expect(pushTokenPuts()).toHaveLength(1);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(pushTokenPuts()).toHaveLength(2);
+
+      // Asked to wait two minutes this time, and taken after them.
+      await jest.advanceTimersByTimeAsync(119_999);
+      expect(pushTokenPuts()).toHaveLength(2);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(pushTokenPuts()).toHaveLength(3);
+      await jest.advanceTimersByTimeAsync(60 * 60_000);
+      expect(pushTokenPuts()).toHaveLength(3);
+      expect(mockDevice.prompts).toBe(0);
+      app.stop?.();
+    },
+  );
 
   test('waits while the phone is offline, and is sent as soon as it is back online', async () => {
     answers = [unreachable];

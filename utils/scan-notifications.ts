@@ -3,7 +3,7 @@ import { isRunningInExpoGo } from 'expo';
 import * as Notifications from 'expo-notifications';
 import { z } from 'zod';
 import { easProjectId } from '@/utils/eas-project';
-import { putPushToken } from '@/utils/scan-api';
+import { putPushToken, type PushTokenResponse } from '@/utils/scan-api';
 
 // What the backend puts in a scan-result push. Expo keeps data scalar strings.
 const scanResultSchema = z.object({
@@ -25,15 +25,16 @@ export function pushAvailable() {
   return Platform.OS === 'ios' && isRunningInExpoGo();
 }
 
-// Tells the backend where to send this installation's scan results.
-export async function registerPushToken() {
-  if (!pushAvailable()) return false;
+// Tells the backend where to send this installation's scan results. A phone that
+// push cannot reach, or that gets no token from Expo, has nothing to register.
+export async function registerPushToken(): Promise<PushTokenResponse> {
+  if (!pushAvailable()) return { kind: 'error' };
   try {
     const { data } = await Notifications.getExpoPushTokenAsync({ projectId: easProjectId() });
     return await putPushToken(data);
   } catch (error) {
     console.warn('[scan-notifications] Could not register for scan results', error);
-    return false;
+    return { kind: 'error' };
   }
 }
 

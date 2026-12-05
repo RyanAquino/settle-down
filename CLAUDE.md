@@ -63,7 +63,7 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   A `ready` or `needs_review` result is saved as the draft's `receipt` and never appears as a status; the finished scan keeps its ID so its notification can still be dismissed.
   Drafts saved before background scans have no `scan` and get one on their first sync.
 - `utils/scan-api.ts` is the client for `PUT`/`GET`/`DELETE /api/v1/receipts/scans/{scan_id}` and `PUT /api/v1/receipts/push-token`.
-  It never throws; each answer comes back as a kind (`scan`, `missing`, `deleted`, `conflict`, `too-large`, `busy` with its `Retry-After`, `error`), and a delete's as `done`, `busy` or `error`.
+  It never throws; each answer comes back as a kind (`scan`, `missing`, `deleted`, `conflict`, `too-large`, `busy` with its `Retry-After`, `error`), a delete's as `done`, `busy` or `error`, and a push-token registration's as `registered`, `busy` or `error`.
   A `404`, `409` or `410` says something about a scan only when it is the backend's own, which its `detail` body shows: every backend refusal carries one.
   A host with no app behind the URL, an offline tunnel and a backend from before the scan routes answer `404` too, and those are an `error` to try again, never a reason to give a photo a new scan ID or to drop a pending delete.
   Every scan request goes through `apiRequest` (`utils/api.ts`), whose time limit covers the whole exchange, the answer's body included, and cancels the request when it is up.
@@ -97,7 +97,7 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   That happens once per launch, and again after notifications are turned off and on.
   A registration that fails (no network, a timeout, a `503`) is tried again by itself, since the server sends no push while it has no token: after 5 seconds, then twice as long each time up to 5 minutes, and at once when the phone is back online or the app comes forward.
   Offline or in the background it waits for that return, and it never asks for the permission.
-  `putPushToken` reports only whether the token was taken, so the first wait is the 5 seconds the backend's `503` asks for today, not the `Retry-After` header itself.
+  A `503` or `429` comes back from `putPushToken` as `busy` with its `Retry-After`, and nothing sends the token before that wait is over, not even a return to the app or a reconnect: the token goes out when it ends.
 
 Every request builds its headers with `apiHeaders()` in `utils/api.ts`: the optional `EXPO_PUBLIC_AUTH_TOKEN` as a Bearer token, `ngrok-skip-browser-warning`, and `X-Installation-Id`.
 The installation ID (`utils/installation.ts`) is a UUID stored once in the document directory, and the backend files this phone's scans and push token under it.

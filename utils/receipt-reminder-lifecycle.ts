@@ -31,11 +31,14 @@ let permission: Permission = 'undetermined';
 let focused: { id: string } | null = null;
 let pushRegistered = false;
 let registering: Promise<void> | null = null;
-// The wait before a failed registration is tried again: 5 seconds, which is the
-// Retry-After of the backend's 503, then twice as long each time, up to 5 minutes.
+// The wait before a failed registration is tried again: 5 seconds, then twice as long
+// each time, up to 5 minutes.
 const firstRetry = 5000;
 const lastRetry = 5 * 60_000;
 let failedRegistrations = 0;
+// Until when the backend asked to wait (the Retry-After of its 503 or 429). Nothing
+// sends the token before then, whatever else is due.
+let registrationBlockedUntil = 0;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let offline = false;
 const listeners = new Set<() => void>();
@@ -68,21 +71,36 @@ function cancelRetry() {
 // they are turned off and on. A scan finished while the app is away can then say so.
 // It never asks for the permission, and a build without a backend registers nowhere.
 // `afresh` is a launch, a return to the app, an answered prompt or a reconnect: any of
-// them registers now, whatever wait was running, and starts the waits over.
+// them registers now, whatever wait of its own was running, and starts those waits over.
+// Only a wait the backend asked for is kept: the token then goes out when it is over.
 function registerForScanResults(afresh: boolean) {
   if (pushRegistered || registering || offline || permission !== 'enabled') return;
   if (!apiBaseUrl || !pushAvailable()) return;
   cancelRetry();
   if (afresh) failedRegistrations = 0;
+  const asked = registrationBlockedUntil - Date.now();
+  if (asked > 0) {
+    registerAfter(asked);
+    return;
+  }
   registering = registerPushToken()
-    .then((registered) => {
+    .then((answer) => {
       // Turned off meanwhile: register again once they are back on.
-      pushRegistered = registered && permission === 'enabled';
-      if (!registered) retryRegistration();
+      pushRegistered = answer.kind === 'registered' && permission === 'enabled';
+      if (answer.kind === 'registered') return;
+      if (answer.kind === 'busy') registrationBlockedUntil = Date.now() + answer.retryAfterMs;
+      retryRegistration();
     })
     .finally(() => {
       registering = null;
     });
+}
+
+function registerAfter(wait: number) {
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    registerForScanResults(false);
+  }, wait);
 }
 
 // Until the server has the token, every scan it finishes ends without a push, so a
@@ -92,10 +110,7 @@ function retryRegistration() {
   if (offline || AppState.currentState === 'background') return;
   const wait = Math.min(firstRetry * 2 ** failedRegistrations, lastRetry);
   failedRegistrations++;
-  retryTimer = setTimeout(() => {
-    retryTimer = null;
-    registerForScanResults(false);
-  }, wait);
+  registerAfter(wait);
 }
 
 async function refreshPermission() {
@@ -287,6 +302,7 @@ export function startReceiptReminders(router: TapRouter) {
     network();
     cancelRetry();
     offline = false;
+    registrationBlockedUntil = 0;
     answered();
     unsubscribe();
     Notifications.setNotificationHandler(null);
