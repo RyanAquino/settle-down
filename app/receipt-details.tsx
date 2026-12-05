@@ -17,7 +17,7 @@ import {
   Animated,
   Easing,
 } from 'react-native';
-import { useLocalSearchParams, usePreventRemove, router } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, usePreventRemove, router } from 'expo-router';
 import { useState, useEffect, useCallback, useMemo, useRef, type ComponentRef } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
@@ -169,6 +169,15 @@ export default function ReceiptDetailsScreen() {
   );
 }
 
+// The sheet open over a receipt's details, one at a time: the group picker, the date
+// picker (iOS; Android shows its own dialogs), one item's split, one discount or points
+// line, the share preview or the photo.
+type Sheet =
+  | { kind: 'groups' | 'shares' | 'photo' }
+  | { kind: 'date'; value: Date }
+  | { kind: 'split'; itemOrder: number }
+  | { kind: 'adjustment'; index: number | 'new' };
+
 function ReceiptEditor({
   apiBaseUrl,
   receipt,
@@ -212,19 +221,20 @@ function ReceiptEditor({
   const [groups, setGroups] = useState<SettleUpGroup[]>(edits.group ? [edits.group] : []);
   const [isLoadingGroups, setIsLoadingGroups] = useState(false);
   const [groupsError, setGroupsError] = useState<string | null>(null);
-  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isLoadingUsers, setIsLoadingUsers] = useState(false);
   const [rosterVerified, setRosterVerified] = useState(false);
   const [groupsFetchAttempts, setGroupsFetchAttempts] = useState(0);
-  const [splitItemOrder, setSplitItemOrder] = useState<number | null>(null);
-  const [editingAdjustment, setEditingAdjustment] = useState<number | 'new' | null>(null);
   const [recalculating, setRecalculating] = useState(false);
   const [recalculationError, setRecalculationError] = useState<string | null>(null);
   const requests = useRef({ groups: 0, members: 0, allocation: 0 });
   const [isSyncing, setIsSyncing] = useState(false);
-  const [showShares, setShowShares] = useState(false);
-  const [showPhoto, setShowPhoto] = useState(false);
-  const [pendingDate, setPendingDate] = useState<Date | null>(null);
+  const [sheet, setSheet] = useState<Sheet | null>(null);
+  const closeSheet = () => setSheet(null);
+  // A notification tap can open another receipt over this one at any moment, and this
+  // screen stays underneath. React Native keeps a modal up while its screen is only
+  // covered, so a sheet left open here would show over that other receipt. Whatever
+  // sheet is open closes when this screen stops being the one on top.
+  useFocusEffect(useCallback(() => () => setSheet(null), []));
   const [assignProgress] = useState(() => new Animated.Value(0));
   usePreventRemove(isSyncing);
 
@@ -422,7 +432,7 @@ function ReceiptEditor({
   const updateTaxPercentage = (value: string) => changeEdits({ tax: value });
   const editDate = () => {
     if (Platform.OS !== 'android') {
-      setPendingDate(shopInfo.receipt_date);
+      setSheet({ kind: 'date', value: shopInfo.receipt_date });
       return;
     }
 
@@ -469,7 +479,7 @@ function ReceiptEditor({
     });
   };
   const saveAdjustments = (next: ReceiptAdjustment[]) => {
-    setEditingAdjustment(null);
+    closeSheet();
     // Typed costs belonged to the old split; the recalculation replaces them.
     if (changeEdits({ adjustments: next, allocation: undefined, costs: {} })) {
       void recalculate(next);
@@ -482,12 +492,11 @@ function ReceiptEditor({
   const getSelectedGroupName = () => edits.group?.name || 'Select group';
 
   const showGroupPicker = () => {
-    if (groups.length > 0) setIsDropdownOpen(true);
+    if (groups.length > 0) setSheet({ kind: 'groups' });
   };
   const handleGroupSelection = (g: SettleUpGroup) => {
-    setIsDropdownOpen(false);
+    closeSheet();
     if (g.id !== selectedGroupId) {
-      setSplitItemOrder(null);
       setGroupsError(null);
       changeEdits({ group: g, members: [], payer: '', assignments: {} });
       void fetchGroupUsers(g.id);
@@ -586,7 +595,12 @@ function ReceiptEditor({
   const priceSymbol = currencySymbol(currency);
   // The receipt's own decimals, from backends that report them.
   const places = receipt.decimal_places ?? moneyDigits(currency);
-  const splitItem = editableItems.find((item) => item.item_order === splitItemOrder);
+  const splitItem =
+    sheet?.kind === 'split'
+      ? editableItems.find((item) => item.item_order === sheet.itemOrder)
+      : undefined;
+  const editingAdjustment = sheet?.kind === 'adjustment' ? sheet.index : null;
+  const pendingDate = sheet?.kind === 'date' ? sheet.value : null;
   const splitAssignment = splitItem ? userSelections[splitItem.item_order] : undefined;
   const assignedCount = Object.keys(userSelections).length;
   const allAssigned = editableItems.length > 0 && assignedCount === editableItems.length;
@@ -915,7 +929,7 @@ function ReceiptEditor({
                     {groupUsers.length > 1 && (
                       <PressableScale
                         style={[styles.assignChip, split && styles.sharedChipSelected]}
-                        onPress={() => setSplitItemOrder(item.item_order)}
+                        onPress={() => setSheet({ kind: 'split', itemOrder: item.item_order })}
                         testID={`item-${item.item_order}-split`}
                         accessibilityLabel={`Split ${item.english_name || item.japanese_name}`}
                       >
@@ -950,8 +964,8 @@ function ReceiptEditor({
                   ? 'Not recalculated yet.'
                   : null)
               }
-              onEdit={setEditingAdjustment}
-              onAdd={() => setEditingAdjustment('new')}
+              onEdit={(index) => setSheet({ kind: 'adjustment', index })}
+              onAdd={() => setSheet({ kind: 'adjustment', index: 'new' })}
               onRetry={() => {
                 void recalculate(adjustments);
               }}
@@ -1018,14 +1032,17 @@ function ReceiptEditor({
           )}
           <View style={styles.summaryActions}>
             {receiptPhoto ? (
-              <PressableScale style={styles.summaryAction} onPress={() => setShowPhoto(true)}>
+              <PressableScale
+                style={styles.summaryAction}
+                onPress={() => setSheet({ kind: 'photo' })}
+              >
                 <Text style={styles.summaryActionText}>View receipt</Text>
               </PressableScale>
             ) : null}
             <PressableScale
               style={[styles.summaryAction, !canPreview && styles.previewDisabled]}
               disabled={!canPreview}
-              onPress={() => setShowShares(true)}
+              onPress={() => setSheet({ kind: 'shares' })}
               testID="show-my-share"
             >
               <Text style={styles.summaryActionText}>Show me my share</Text>
@@ -1094,7 +1111,7 @@ function ReceiptEditor({
           items={editableItems}
           currency={currency}
           decimalPlaces={receipt.decimal_places ?? 0}
-          onCancel={() => setEditingAdjustment(null)}
+          onCancel={closeSheet}
           onSave={(adjustment) =>
             saveAdjustments(
               editingAdjustment === 'new'
@@ -1119,34 +1136,34 @@ function ReceiptEditor({
           users={groupUsers}
           currency={currency}
           initial={typeof splitAssignment === 'object' ? splitAssignment : undefined}
-          onCancel={() => setSplitItemOrder(null)}
+          onCancel={closeSheet}
           onSave={(split) => {
             assignItem(splitItem.item_order, split);
-            setSplitItemOrder(null);
+            closeSheet();
           }}
         />
       )}
 
-      {showShares && canPreview && balance && (
+      {sheet?.kind === 'shares' && canPreview && balance && (
         <ReceiptSharePreview
           shares={previewReceipt(editableItems, userSelections, groupUsers, currency, balance)}
           total={total}
           currency={currency}
           title={shopInfo.en_shop_name || shopInfo.jp_shop_name || 'Receipt'}
           taxIncluded={taxIncluded}
-          onClose={() => setShowShares(false)}
+          onClose={closeSheet}
         />
       )}
 
-      {showPhoto && (
-        <Modal transparent animationType="fade" onRequestClose={() => setShowPhoto(false)}>
+      {sheet?.kind === 'photo' && (
+        <Modal transparent animationType="fade" onRequestClose={closeSheet}>
           <View style={styles.modalOverlay}>
             <View style={[styles.modalCard, styles.photoCard]}>
               <View style={styles.modalHeader}>
                 <Text style={styles.modalTitle}>Receipt photo</Text>
                 <PressableScale
                   style={styles.modalClose}
-                  onPress={() => setShowPhoto(false)}
+                  onPress={closeSheet}
                   accessibilityLabel="Close receipt photo"
                 >
                   <Text style={styles.modalCloseText}>✕</Text>
@@ -1165,25 +1182,21 @@ function ReceiptEditor({
 
       {/* Group picker modal */}
       <Modal
-        visible={isDropdownOpen}
+        visible={sheet?.kind === 'groups'}
         transparent
         animationType="fade"
-        onRequestClose={() => setIsDropdownOpen(false)}
+        onRequestClose={closeSheet}
       >
         <TouchableOpacity
           style={styles.modalOverlay}
           accessible={false}
           activeOpacity={1}
-          onPress={() => setIsDropdownOpen(false)}
+          onPress={closeSheet}
         >
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Select group</Text>
-              <PressableScale
-                onPress={() => setIsDropdownOpen(false)}
-                haptic="light"
-                style={styles.modalClose}
-              >
+              <PressableScale onPress={closeSheet} haptic="light" style={styles.modalClose}>
                 <Text style={styles.modalCloseText}>✕</Text>
               </PressableScale>
             </View>
@@ -1219,12 +1232,12 @@ function ReceiptEditor({
 
       {/* Date picker modal */}
       {pendingDate && (
-        <Modal transparent animationType="slide" onRequestClose={() => setPendingDate(null)}>
+        <Modal transparent animationType="slide" onRequestClose={closeSheet}>
           <View style={styles.modalOverlay}>
             <View style={styles.datePickerModal}>
               <View style={styles.datePickerHeader}>
                 <PressableScale
-                  onPress={() => setPendingDate(null)}
+                  onPress={closeSheet}
                   haptic="light"
                   style={styles.datePickerHeaderBtn}
                 >
@@ -1234,7 +1247,7 @@ function ReceiptEditor({
                 <PressableScale
                   onPress={() => {
                     changeEdits({ date: pendingDate.toISOString() });
-                    setPendingDate(null);
+                    closeSheet();
                   }}
                   haptic="light"
                   style={styles.datePickerHeaderBtn}
@@ -1248,7 +1261,7 @@ function ReceiptEditor({
                   value={pendingDate}
                   mode="datetime"
                   display="spinner"
-                  onValueChange={(_, date) => setPendingDate(date)}
+                  onValueChange={(_, date) => setSheet({ kind: 'date', value: date })}
                   maximumDate={new Date()}
                   textColor={theme.ink}
                   accentColor={theme.accent}

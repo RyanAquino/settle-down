@@ -5,6 +5,7 @@ import {
   waitFor,
   type RenderRouterResult,
 } from 'expo-router/testing-library';
+import { userEvent } from '@testing-library/react-native';
 import { router } from 'expo-router';
 import { uuid } from 'expo';
 import { randomUUID } from 'node:crypto';
@@ -325,6 +326,100 @@ test('a tap for a receipt whose details are further down the history leaves it o
   expect(screen.getByText('Shop B')).toBeOnTheScreen();
   await back();
   expect(screen.getByText('Home')).toBeOnTheScreen();
+});
+
+// A tap opens its receipt over the one on screen, whose details stay underneath with
+// whatever sheet they had open. React Native keeps a modal up while its screen is only
+// covered, so that sheet would show over the other receipt.
+describe('a sheet left open on a receipt’s details', () => {
+  const group = { id: 'home', name: 'House', currency: 'JPY' };
+  const members = [
+    { id: 'aya', name: 'Aya' },
+    { id: 'ren', name: 'Ren' },
+  ];
+  // A's details with a group, its members and every item assigned, so each sheet can open.
+  async function openDetailsOfA() {
+    jest.mocked(globalThis.fetch).mockImplementation((url) =>
+      Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve({ items: (url as string).includes('/users/') ? members : [group] }),
+      } as Response),
+    );
+    const drafts = await waitOnA();
+    await act(() =>
+      saveDraft({
+        ...readDraft(drafts.a.id)!,
+        receipt: {
+          ...receipt('Shop A'),
+          reconciliation: { status: 'reconciled', difference: 0 },
+        },
+        edits: {
+          costs: {},
+          tax: '0',
+          date: '2026-11-16T00:00:00.000Z',
+          group,
+          members,
+          payer: 'aya',
+          assignments: { 1: 'shared' },
+        },
+      }),
+    );
+    await waitFor(() => expect(screen.getByTestId('show-my-share')).toBeEnabled());
+    return drafts;
+  }
+  // Mounted at all: a covered screen's sheet is still up on a phone.
+  const mounted = { includeHiddenElements: true };
+
+  // Every sheet the details have: what opens it, and something only it shows.
+  test.each([
+    [
+      'photo',
+      () => screen.getByText('View receipt'),
+      () => screen.queryByText('Receipt photo', mounted),
+    ],
+    [
+      'share preview',
+      () => screen.getByTestId('show-my-share'),
+      () => screen.queryByTestId('share-receipt-breakdown', mounted),
+    ],
+    [
+      'group picker',
+      () => screen.getByTestId('receipt-group'),
+      () => screen.queryByText('Select group', mounted),
+    ],
+    [
+      'date picker',
+      () => screen.getByTestId('receipt-date'),
+      () => screen.queryByText('Receipt date', mounted),
+    ],
+    [
+      'item split',
+      () => screen.getByTestId('item-1-split'),
+      () => screen.queryByTestId('split-done', mounted),
+    ],
+    [
+      'discount editor',
+      () => screen.getByTestId('add-adjustment'),
+      () => screen.queryByTestId('adjustment-done', mounted),
+    ],
+  ])('closes when a tap opens another receipt over it: the %s', async (_, opener, sheet) => {
+    const { a, b } = await openDetailsOfA();
+    await userEvent.setup().press(opener());
+    expect(sheet()).toBeOnTheScreen();
+
+    await tap(push(b.scanId));
+    await waitFor(() => expect(screen.getByText('Shop B')).toBeOnTheScreen());
+    expect(history()).toEqual(['index', `details ${a.id}`, `details ${b.id}`]);
+    expect(sheet()).toBeNull();
+
+    // Back on its own receipt, the sheet stays closed until it is opened again.
+    await back();
+    expect(screen.getByText('Shop A')).toBeOnTheScreen();
+    expect(sheet()).toBeNull();
+    await userEvent.setup().press(opener());
+    expect(sheet()).toBeOnTheScreen();
+  });
 });
 
 test('a tap for the receipt on screen reuses its screen, and one for another receipt keeps it underneath', async () => {
