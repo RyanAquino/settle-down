@@ -38,6 +38,7 @@ Run `npm start` for the Expo dev server, or `npm run ios` / `npm run android` fo
   A receipt's upload screen or details leave the history once the same receipt's details open above them (`useLeaveWhenReopened`), so going back never shows a receipt twice.
 - Scans run in the background: `utils/scan-api.ts` talks to the scan routes, and `utils/scan-sync.ts` uploads waiting photos, checks scans being read, saves results into their draft, and deletes the server copy.
   A retake or retry is always a new scan ID.
+  A `413` to an upload is final: the draft's scan becomes `rejected`, the photo is never sent again, and its screens ask for another photo and say it is too large or the wrong format, never that the receipt could not be read.
   Never let a late server answer recreate a removed draft or overwrite a newer scan.
   Uploads have a lane of their own: a status check or a delete never waits for a photo to go up, and an upload told to wait (`Retry-After`) holds back only the uploads.
   Take a `404`, `409` or `410` as the backend's word about a scan only when it carries the backend's `detail` body; anything else that answers for its URL is an error to try again.

@@ -95,6 +95,9 @@ function photoReminder(scan: ReceiptDraft['scan']) {
       return 'Couldn’t read your saved receipt. Retake the photo?';
     case 'failed':
       return 'Couldn’t finish scanning your saved receipt. Try again?';
+    case 'rejected':
+      // The backend will not take this photo, so only another one moves the receipt on.
+      return 'Couldn’t use your saved receipt’s photo. Use another one?';
     case undefined:
       // Kept off the network until it is opened, or saved before background scans.
       return 'Ready to scan your saved receipt?';

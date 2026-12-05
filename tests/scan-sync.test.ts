@@ -1050,11 +1050,64 @@ test('a conflict under the fresh scan ID is not moved again, and its upload back
   expect(readDraft(draft.id)?.scan).toMatchObject({ id: next?.id, status: 'queued' });
 });
 
-test('a photo too large to upload asks for a retake', async () => {
+// The backend's 413: the photo is over its size limit, or its photo host refused it
+// (over the plan's limit, or not an image it reads). No upload of it gets through.
+test.each<[string, Answer]>([
+  [
+    'its photo host refused',
+    { status: 413, body: { detail: 'The photo host refused this photo.' } },
+  ],
+  [
+    'is over its size limit',
+    { status: 413, body: { detail: 'The receipt photo is larger than 20971520 bytes.' } },
+  ],
+  ['something on the way refused', { status: 413 }],
+])(
+  'a photo the backend says %s is rejected, not unreadable, and never sent again',
+  async (_, rejection) => {
+    const draft = await createPhotoDraft(samplePhoto().uri);
+    const scanId = draft.scan!.id;
+    script('PUT', rejection);
+    await startWith();
+    // Nothing was read, so it is not a receipt that could not be read.
+    expect(readDraft(draft.id)?.scan).toEqual({ ...draft.scan, status: 'rejected' });
+    expect(requests()).toEqual([`PUT ${scanId}`]);
+
+    // Nothing sends the same photo again: not the timer, a return to the app, a
+    // reconnect, an inbox change, nor a screen that opens the receipt.
+    await jest.advanceTimersByTimeAsync(120_000);
+    appStateListener('background');
+    appStateListener('active');
+    goOnline(false);
+    goOnline(true);
+    saveDraft(readDraft(draft.id)!);
+    expect(await uploadScan(draft.id, 3)).toBe('sent');
+    await jest.advanceTimersByTimeAsync(120_000);
+    expect(requests()).toEqual([`PUT ${scanId}`]);
+    expect(readDraft(draft.id)?.scan).toEqual({ ...draft.scan, status: 'rejected' });
+  },
+);
+
+test('another photo takes a rejected one’s place under a new scan, and goes up', async () => {
   const draft = await createPhotoDraft(samplePhoto().uri);
-  script('PUT', { status: 413 });
+  const rejected = draft.scan!.id;
+  script('PUT', { status: 413, body: { detail: 'The photo host refused this photo.' } });
   await startWith();
-  expect(readDraft(draft.id)?.scan?.status).toBe('unreadable');
+  expect(readDraft(draft.id)?.scan?.status).toBe('rejected');
+
+  const smaller = new File(Paths.document, 'smaller.jpg');
+  smaller.writeSync('a photo the backend takes');
+  const next = await retakeScan(draft.id, smaller.uri);
+  expect(next?.scan).toMatchObject({ capturedAt: draft.scan!.capturedAt, status: 'uploading' });
+  expect(next?.scan?.id).not.toBe(rejected);
+  await jest.advanceTimersByTimeAsync(300);
+  expect(readDraft(draft.id)?.scan).toEqual({ ...next!.scan, status: 'queued' });
+  expect(server.scans.get(next!.scan!.id)?.photo).toBe(draftPhotoUri(next!));
+  // The backend never stored the rejected scan, and is told to forget it like any other left behind.
+  expect(requests().slice(1).sort()).toEqual(
+    [`DELETE ${rejected}`, `PUT ${next!.scan!.id}`].sort(),
+  );
+  expect(pendingScanDeletes()).toEqual([]);
 });
 
 test('Try again keeps the photo and its capture time under a new scan', async () => {

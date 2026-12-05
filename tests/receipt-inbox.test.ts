@@ -1,5 +1,6 @@
 import { uuid } from 'expo';
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import {
   createPhotoDraft,
   draftPhotoUri,
@@ -193,6 +194,31 @@ test('a retaken draft stays hidden from an older bundle after a rollback, never 
   expect(readDraft(draft.id)).toEqual(next);
 });
 
+// The same older bundle knows no `scan`: it reads the rest of a draft whatever its scan says.
+const legacyPhotoDraft = z.object({
+  createdAt: z.number(),
+  morningDate: z.iso.date().optional(),
+  photoName: z.string().regex(legacyPhotoName),
+  receipt: z.null(),
+  edits: z.null(),
+});
+
+test('a draft whose photo the backend rejected still opens in an older bundle after a rollback', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const dir = new Directory(Paths.document, 'receipt-inbox', draft.id);
+  const rejected = { ...draft, scan: { ...draft.scan!, status: 'rejected' as const } };
+  saveDraft(rejected);
+  expect(readDraft(draft.id)).toEqual(rejected);
+
+  // The newest snapshot carries the status only this bundle knows.
+  const stored: unknown = JSON.parse(new File(dir, 'draft.json').textSync());
+  expect(stored).toMatchObject({ scan: { status: 'rejected' } });
+  // The older bundle reads it as the photo it is, there to be scanned its own way.
+  const { id, scan, ...photoOnly } = rejected;
+  expect(legacyPhotoDraft.parse(stored)).toEqual(photoOnly);
+  expect(new File(dir, photoOnly.photoName).textSync()).toBe('receipt photo');
+});
+
 test('a retake never brings back a draft removed while its photo was copying', async () => {
   const draft = await createPhotoDraft(samplePhoto().uri);
   const scan = newDraftScan('2026-11-28T14:05:09+09:00');
@@ -241,6 +267,7 @@ test('each draft reports where its scan stands', async () => {
     [{ scan: { ...scan, status: 'processing' } }, 'reading'],
     [{ scan: { ...scan, status: 'unreadable' } }, 'unreadable'],
     [{ scan: { ...scan, status: 'failed' } }, 'failed'],
+    [{ scan: { ...scan, status: 'rejected' } }, 'rejected'],
     [{ receipt: scannedReceipt }, 'ready'],
     [
       { receipt: { ...review, reconciliation: { status: 'needs_review', difference: 0 } } },

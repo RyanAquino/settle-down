@@ -29,8 +29,43 @@ const scanSteps = [
 ] as const;
 
 type StepState = (typeof scanSteps)[number]['state'];
-type Phase = 'uploading' | 'reading' | 'unreadable' | 'failed';
+// How a scan ends without a receipt: the photo could not be read, the scan could not
+// finish, or the backend will not take the photo at all.
+type Result = 'unreadable' | 'failed' | 'rejected';
+type Phase = 'uploading' | 'reading' | Result;
 type Leaving = { title: string; note?: string };
+
+// What each of them says under the photo, and its way forward. A scan that failed runs
+// again on the same photo. The other two need another photo in its place, and open the
+// camera for it. A rejected photo was never read, so its screen says nothing about how
+// the receipt was framed: all the backend said is that no upload of it gets through,
+// which is its size or, more rarely, an image its photo host cannot read.
+const results: Record<
+  Result,
+  { title: string; detail: string; action: string; testID: string; anotherPhoto: boolean }
+> = {
+  unreadable: {
+    title: 'Couldn’t read the receipt',
+    detail: 'Retake the photo with every item, the tax, and the total visible.',
+    action: 'Retake photo',
+    testID: 'retake-receipt-photo',
+    anotherPhoto: true,
+  },
+  failed: {
+    title: 'Couldn’t finish scanning',
+    detail: 'Your photo is still saved. Try scanning it again.',
+    action: 'Try again',
+    testID: 'retry-receipt-scan',
+    anotherPhoto: false,
+  },
+  rejected: {
+    title: 'Couldn’t use this photo',
+    detail: 'It’s too large or the wrong format. Take a new photo or choose another.',
+    action: 'Use another photo',
+    testID: 'replace-receipt-photo',
+    anotherPhoto: true,
+  },
+};
 
 // A camera photo is 3:4, so it fills the frame; any other photo is letterboxed.
 const PHOTO_W = 195;
@@ -53,6 +88,8 @@ function phaseOf(draft: ReceiptDraft | null): Phase {
       return 'unreadable';
     case 'failed':
       return 'failed';
+    case 'rejected':
+      return 'rejected';
     case 'uploading':
     case undefined:
       return 'uploading';
@@ -268,6 +305,8 @@ function ScanReceipt({ id }: { id: string }) {
           return;
         case 'unreadable':
         case 'failed':
+        case 'rejected':
+          // Nothing to send: a rejected photo would only be refused again.
           return;
         case 'uploading':
         case undefined:
@@ -346,7 +385,7 @@ function ScanReceipt({ id }: { id: string }) {
 
   const phase = sending && !leaving ? 'uploading' : phaseOf(draft);
   const photoUri = retaken ?? (draft ? draftPhotoUri(draft) : (selection?.photoUri ?? ''));
-  const result = !leaving && (phase === 'unreadable' || phase === 'failed') ? phase : null;
+  const result = !leaving && phase !== 'uploading' && phase !== 'reading' ? phase : null;
 
   // The photo keeps its frame and place in every state; only what is below it changes.
   return (
@@ -369,7 +408,7 @@ function ScanReceipt({ id }: { id: string }) {
         {result ? (
           <ScanResult
             key={result}
-            unreadable={result === 'unreadable'}
+            result={result}
             onRetake={() => setCamera(true)}
             onTryAgain={tryAgain}
             onDiscard={discard}
@@ -480,38 +519,33 @@ function ScanProgress({ reading, leaving }: { reading: boolean; leaving: Leaving
 }
 
 function ScanResult({
-  unreadable,
+  result,
   onRetake,
   onTryAgain,
   onDiscard,
 }: {
-  unreadable: boolean;
+  result: Result;
   onRetake: () => void;
   onTryAgain: () => void;
   onDiscard: () => void;
 }) {
+  const { title, detail, action, testID, anotherPhoto } = results[result];
   return (
     <>
       <Entrance delay={60}>
-        <Text style={styles.title}>
-          {unreadable ? 'Couldn’t read the receipt' : 'Couldn’t finish scanning'}
-        </Text>
+        <Text style={styles.title}>{title}</Text>
       </Entrance>
       <Entrance delay={120}>
-        <Text style={styles.subtitle}>
-          {unreadable
-            ? 'Retake the photo with every item, the tax, and the total visible.'
-            : 'Your photo is still saved. Try scanning it again.'}
-        </Text>
+        <Text style={styles.subtitle}>{detail}</Text>
       </Entrance>
       <Entrance delay={180} style={styles.footer}>
         <PressableScale
           style={styles.primaryButton}
           haptic="medium"
-          testID={unreadable ? 'retake-receipt-photo' : 'retry-receipt-scan'}
-          onPress={unreadable ? onRetake : onTryAgain}
+          testID={testID}
+          onPress={anotherPhoto ? onRetake : onTryAgain}
         >
-          <Text style={styles.primaryButtonText}>{unreadable ? 'Retake photo' : 'Try again'}</Text>
+          <Text style={styles.primaryButtonText}>{action}</Text>
         </PressableScale>
         <PressableScale
           style={styles.secondaryButton}

@@ -398,6 +398,8 @@ test('a saved photo’s reminder says where its scan stands, never asking to sca
     ['processing', reading],
     ['unreadable', 'Couldn’t read your saved receipt. Retake the photo?'],
     ['failed', 'Couldn’t finish scanning your saved receipt. Try again?'],
+    // The backend will not take the photo, so the reminder asks for another, never a retry.
+    ['rejected', 'Couldn’t use your saved receipt’s photo. Use another one?'],
     // Kept off the network until opened (verification builds), or saved before background scans.
     [undefined, 'Ready to scan your saved receipt?'],
   ] as const) {

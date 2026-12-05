@@ -21,8 +21,10 @@ export type ScanResponse =
   | { kind: 'deleted' }
   // The backend's 409: different photo bytes under a known scan ID.
   | { kind: 'conflict' }
-  // 413: the photo is larger than the backend, or anything on the way to it, accepts.
-  | { kind: 'too-large' }
+  // 413: no upload of this photo gets through. It is larger than the backend, its photo
+  // host or anything on the way accepts, or the photo host cannot read it as an image.
+  // The answer does not say which.
+  | { kind: 'rejected' }
   // 503 or 429: the backend asked to wait before trying again.
   | { kind: 'busy'; retryAfterMs: number }
   // No usable answer: offline, a timeout, an unexpected status or body, or a 404, 409
@@ -108,7 +110,7 @@ async function scanResponse(scanId: string, send: () => Promise<ApiAnswer>): Pro
       return aboutScan('deleted');
     case 413:
       // Final whoever says it: no upload of this photo gets through.
-      return { kind: 'too-large' };
+      return { kind: 'rejected' };
     case 429:
     case 503:
       return busy(answer);

@@ -156,7 +156,19 @@ test.each<[string, Response, ScanResponse]>([
   ['404 by a host with no app behind the URL', answer(404, emptyHost), { kind: 'error' }],
   ['409 without the backend’s detail', answer(409), { kind: 'error' }],
   ['410 without the backend’s detail', answer(410, { detail: 404 }), { kind: 'error' }],
-  ['413', answer(413), { kind: 'too-large' }],
+  // Final whoever says it, and whatever it says: the backend's own size limit, its
+  // photo host's refusal, or a proxy on the way with no words of the backend's at all.
+  [
+    '413 over the backend’s size limit',
+    answer(413, { detail: 'The receipt photo is larger than 20971520 bytes.' }),
+    { kind: 'rejected' },
+  ],
+  [
+    '413 for a photo the photo host refused',
+    answer(413, { detail: 'The photo host refused this photo.' }),
+    { kind: 'rejected' },
+  ],
+  ['413 by anything on the way', answer(413), { kind: 'rejected' }],
   [
     '503 after 30 s',
     answer(503, null, { 'Retry-After': '30' }),

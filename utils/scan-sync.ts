@@ -34,7 +34,7 @@ type ScanDraft = ReceiptDraft & { scan: DraftScan };
 // A full pass of the store lane sends the queued deletes and checks every scan being
 // read. A deletes pass only sends the deletes.
 type StorePass = 'full' | 'deletes';
-// sent: the draft now reflects the server's answer (queued, or already finished).
+// sent: the draft now reflects the server's answer (queued, already finished, or rejected).
 // gone: the draft was removed, or its scan replaced by a retake or a retry, meanwhile.
 export type UploadOutcome = 'sent' | 'busy' | 'error' | 'gone';
 
@@ -196,9 +196,11 @@ function leftBehind(scanId: string) {
   void dismissScanNotifications([scanId]);
 }
 
-function markUnreadable(draftId: string, scanId: string) {
+// The server will never take this photo. The draft says so from here on, which keeps
+// the photo out of the upload lane: only another photo, under a new scan, goes up.
+function markRejected(draftId: string, scanId: string) {
   const draft = current(draftId, scanId);
-  if (draft) write({ ...draft, scan: { ...draft.scan, status: 'unreadable' } });
+  if (draft) write({ ...draft, scan: { ...draft.scan, status: 'rejected' } });
 }
 
 // Honours a Retry-After. A status check or a delete told to wait means the scan store is
@@ -243,9 +245,10 @@ async function sendPhoto(draft: ScanDraft, replaced: boolean): Promise<UploadOut
     case 'busy':
       block(response.retryAfterMs, 'uploads');
       return 'busy';
-    case 'too-large':
-      // No upload of this photo can succeed. A retake is the way forward.
-      markUnreadable(draftId, scanId);
+    case 'rejected':
+      // No upload of this photo gets through, so it is not one to try again: it is too
+      // large, or not an image the photo host reads. Another photo is the way forward.
+      markRejected(draftId, scanId);
       return 'sent';
     case 'deleted':
     case 'conflict': {
@@ -328,7 +331,7 @@ async function check(draft: ScanDraft) {
       block(response.retryAfterMs, 'everything');
       return;
     case 'conflict':
-    case 'too-large':
+    case 'rejected':
     case 'error':
       return;
   }

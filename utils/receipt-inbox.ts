@@ -33,12 +33,17 @@ export type ReceiptEdits = z.output<typeof editorSchema>;
 // The background scan of the draft's photo. A ready or needs_review result is
 // saved as the draft's receipt instead, so it never appears as a status here.
 // A retake or a retry is a new scan with a new ID.
+// `uploading` and `rejected` are the phone's own, for a photo the backend has no scan of:
+// one it has not accepted yet, and one it answered with a 413, so no upload of that photo
+// gets through. Only another photo, under a new scan, moves a rejected draft on.
+// Bundles from before background scans read no `scan` at all, so after a rollback to
+// one a draft opens there whatever its status.
 const scanSchema = z.object({
   id: z.uuid(),
   // When the receipt was first photographed, in the phone's own UTC offset. A retake
   // keeps it. The backend names it in pushes and dates a receipt with no printed date by it.
   capturedAt: z.iso.datetime({ offset: true }),
-  status: z.enum(['uploading', 'queued', 'processing', 'unreadable', 'failed']),
+  status: z.enum(['uploading', 'queued', 'processing', 'unreadable', 'failed', 'rejected']),
 });
 export type DraftScan = z.output<typeof scanSchema>;
 
@@ -232,7 +237,7 @@ export function removeDraft(id: string) {
 }
 
 export type DraftStatus =
-  'uploading' | 'reading' | 'ready' | 'needs_review' | 'unreadable' | 'failed';
+  'uploading' | 'reading' | 'ready' | 'needs_review' | 'unreadable' | 'failed' | 'rejected';
 
 // Where a draft stands, as the inbox shows it.
 export function draftStatus(draft: ReceiptDraft): DraftStatus {
@@ -256,5 +261,7 @@ export function draftStatus(draft: ReceiptDraft): DraftStatus {
       return 'unreadable';
     case 'failed':
       return 'failed';
+    case 'rejected':
+      return 'rejected';
   }
 }

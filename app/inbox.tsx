@@ -43,6 +43,8 @@ const statuses: Record<
   needs_review: { label: 'Needs review', color: theme.warn, textColor: theme.warnText },
   unreadable: { label: 'Couldn’t read', color: theme.danger },
   failed: { label: 'Couldn’t finish', color: theme.danger },
+  // The backend will not take the photo: too large, or not an image its photo host reads.
+  rejected: { label: 'Couldn’t use photo', color: theme.danger },
 };
 
 const NOTICE_MS = 4500;

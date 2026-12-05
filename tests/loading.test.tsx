@@ -3,7 +3,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { uuid } from 'expo';
 import { randomUUID } from 'node:crypto';
 import NetInfo from '@react-native-community/netinfo';
-import { Alert, StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
+import { Alert, StyleSheet, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import {
   createPhotoDraft,
   draftPhotoUri,
@@ -252,7 +252,59 @@ test('a failed scan is tried again under a new scan ID', async () => {
   expect(uploadScan).toHaveBeenCalledTimes(2);
 });
 
-test.each(['unreadable', 'failed'] as const)(
+// The backend answered the upload with a 413: no upload of this photo gets through.
+test('a photo the backend will not take says so, never that the receipt could not be read', async () => {
+  uploadAnswers('rejected');
+  const user = userEvent.setup();
+  await render(<LoadingScreen />);
+  expect(await screen.findByText('Couldn’t use this photo')).toBeOnTheScreen();
+  expect(
+    screen.getByText('It’s too large or the wrong format. Take a new photo or choose another.'),
+  ).toBeOnTheScreen();
+  // Nothing was read, so nothing here is about how the receipt was framed.
+  expect(screen.queryByText('Couldn’t read the receipt')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Retake photo' })).toBeNull();
+  // The same photo would only be refused again, so there is no Try again either.
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  const [draft] = listDrafts();
+  expect(uploadScan).toHaveBeenCalledTimes(1);
+
+  // Another photo, taken or picked in the camera, takes its place in the same receipt.
+  await user.press(screen.getByRole('button', { name: 'Use another photo' }));
+  await user.press(screen.getByRole('button', { name: 'Close camera' }));
+  expect(screen.getByText('Couldn’t use this photo')).toBeOnTheScreen();
+  expect(readDraft(draft.id)).toEqual(draft);
+
+  const smaller = new File(Paths.document, 'smaller.jpg');
+  smaller.writeSync('a photo the backend takes');
+  mockRetake.uri = smaller.uri;
+  uploadAnswers('queued');
+  await user.press(screen.getByRole('button', { name: 'Use another photo' }));
+  await user.press(screen.getByRole('button', { name: 'Take photo' }));
+  expect(await screen.findByText('Reading receipt')).toBeOnTheScreen();
+  const [current] = listDrafts();
+  expect(current.id).toBe(draft.id);
+  expect(current.scan).toMatchObject({ capturedAt: draft.scan?.capturedAt, status: 'queued' });
+  expect(current.scan?.id).not.toBe(draft.scan?.id);
+  expect(new File(draftPhotoUri(current)).textSync()).toBe('a photo the backend takes');
+  expect(uploadScan).toHaveBeenCalledTimes(2);
+});
+
+test('a rejected photo opened again, from the inbox or a reminder, is not sent a second time', async () => {
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  const rejected = { ...draft, scan: { ...draft.scan!, status: 'rejected' as const } };
+  saveDraft(rejected);
+  open({ draftId: draft.id });
+  await render(<LoadingScreen />);
+  expect(screen.getByText('Couldn’t use this photo')).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Use another photo' })).toBeOnTheScreen();
+  await act(async () => {});
+  expect(uploadScan).not.toHaveBeenCalled();
+  expect(syncScans).not.toHaveBeenCalled();
+  expect(readDraft(draft.id)).toEqual(rejected);
+});
+
+test.each(['unreadable', 'failed', 'rejected'] as const)(
   'a %s scan can be left with Back, keeping the photo in the inbox',
   async (status) => {
     uploadAnswers(status);
@@ -275,7 +327,7 @@ test('Back from a scan result opened with no history goes to the inbox', async (
   canGoBack.mockRestore();
 });
 
-test.each(['unreadable', 'failed'] as const)(
+test.each(['unreadable', 'failed', 'rejected'] as const)(
   'a %s scan can be discarded after confirming, and the screen leaves without a notice',
   async (status) => {
     uploadAnswers(status);
@@ -329,6 +381,35 @@ test('the photo keeps the same frame while reading and once the scan fails', asy
   const failed = screen.getByTestId('receipt-photo');
   expect(failed).toBe(reading);
   expect(frame(failed)).toMatchObject({ width: 195, height: 260 });
+});
+
+// Every way a scan ends without a receipt is laid out alike: a Back button, a title, two
+// lines of text, one action and Discard receipt, so only the words change under the photo.
+test('a rejected photo’s screen is laid out like an unreadable and a failed one', async () => {
+  uploadAnswers('unreadable');
+  await render(<LoadingScreen />);
+  await screen.findByText('Couldn’t read the receipt');
+  const style = (element: ReturnType<typeof screen.getByText>) =>
+    StyleSheet.flatten(element.props.style as StyleProp<TextStyle>);
+  const layout = () => ({
+    buttons: screen.getAllByRole('button').length,
+    title: style(screen.getByText(/^Couldn’t (read the receipt|finish scanning|use this photo)$/)),
+    detail: style(screen.getByText(/^(Retake the photo|Your photo is still saved|It’s too large)/)),
+    action: style(
+      screen.getByRole('button', { name: /^(Retake photo|Try again|Use another photo)$/ }),
+    ),
+    discard: style(screen.getByRole('button', { name: 'Discard receipt' })),
+  });
+  const unreadable = layout();
+  expect(unreadable.buttons).toBe(3);
+  // Room for two lines whatever the text, so the photo above never moves.
+  expect(unreadable.detail).toMatchObject({ lineHeight: 20, minHeight: 40 });
+  await act(() => answer('failed'));
+  expect(screen.getByText('Couldn’t finish scanning')).toBeOnTheScreen();
+  expect(layout()).toEqual(unreadable);
+  await act(() => answer('rejected'));
+  expect(screen.getByText('Couldn’t use this photo')).toBeOnTheScreen();
+  expect(layout()).toEqual(unreadable);
 });
 
 test.each([false, true])(

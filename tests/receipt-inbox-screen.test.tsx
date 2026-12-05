@@ -173,6 +173,7 @@ test('each receipt shows where its scan stands, and updates while the inbox is o
       { ...photo, id: 'processing', scan: scan('processing') },
       { ...photo, id: 'unreadable', scan: scan('unreadable') },
       { ...photo, id: 'failed', scan: scan('failed') },
+      { ...photo, id: 'rejected', scan: scan('rejected') },
       split,
       review,
     ]);
@@ -187,6 +188,7 @@ test('each receipt shows where its scan stands, and updates while the inbox is o
     'Reading, Receipt photo',
     'Couldn’t read, Receipt photo',
     'Couldn’t finish, Receipt photo',
+    'Couldn’t use photo, Receipt photo',
     'Ready, Dinner',
     'Needs review, Dinner',
   ]);
@@ -197,6 +199,7 @@ test('each receipt shows where its scan stands, and updates while the inbox is o
     'Reading',
     'Couldn’t read',
     'Couldn’t finish',
+    'Couldn’t use photo',
     'Ready',
     'Needs review',
   ];

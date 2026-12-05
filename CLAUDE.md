@@ -41,7 +41,9 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   After the backend accepts the photo (`202`) it shows "Reading receipt" with **Scan another**, its only action; push needs no opt-in.
   It follows the draft as the sync loop saves answers into it, and `replace`s to `/receipt-details?draftId=` when the result arrives while it is focused.
   An `unreadable` scan offers a retake in place (the same draft, a new scan ID); a `failed` one offers **Try again** (the same photo, a new scan ID).
-  Both also have a Back button, which leaves the photo in the inbox, and **Discard receipt**, which confirms with the inbox's alert (`utils/discard-draft.ts`).
+  A `rejected` photo, which the backend will never take, offers **Use another photo**: the same camera as a retake, with its Library button, and never **Try again**, since the same photo would only be refused again.
+  Its copy says the photo is too large or the wrong format, and nothing about how the receipt was framed, because nothing was read.
+  Each of the three takes its title, text and action from one table (`results`), and all have a Back button, which leaves the photo in the inbox, and **Discard receipt**, which confirms with the inbox's alert (`utils/discard-draft.ts`).
   The photo keeps one frame in every state, so only the text and actions below it change.
   A notification tap can put another screen on top of it, and `router` acts on the top screen, so it never navigates while covered.
   An upload that fails meanwhile is handled once it is back on top, unless the photo has gone up by then.
@@ -59,11 +61,15 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
 
 ### Background scans
 
-- `utils/receipt-inbox.ts` stores each draft's `scan` (`{id, capturedAt, status}`, status `uploading`, `queued`, `processing`, `unreadable` or `failed`).
+- `utils/receipt-inbox.ts` stores each draft's `scan` (`{id, capturedAt, status}`, status `uploading`, `queued`, `processing`, `unreadable`, `failed` or `rejected`).
+  `uploading` and `rejected` are the phone's own: the backend has no scan under the ID yet, or answered the upload with a `413`, so it never will.
+  Every place that words a status (the waiting screen, the inbox label, the reminder) covers all of them in a `switch` or a `Record`, so a new status fails the type check and the lint (`switch-exhaustiveness-check`) until each has its own copy.
   A `ready` or `needs_review` result is saved as the draft's `receipt` and never appears as a status; the finished scan keeps its ID so its notification can still be dismissed.
   Drafts saved before background scans have no `scan` and get one on their first sync.
 - `utils/scan-api.ts` is the client for `PUT`/`GET`/`DELETE /api/v1/receipts/scans/{scan_id}` and `PUT /api/v1/receipts/push-token`.
-  It never throws; each answer comes back as a kind (`scan`, `missing`, `deleted`, `conflict`, `too-large`, `busy` with its `Retry-After`, `error`), a delete's as `done`, `busy` or `error`, and a push-token registration's as `registered`, `busy` or `error`.
+  It never throws; each answer comes back as a kind (`scan`, `missing`, `deleted`, `conflict`, `rejected`, `busy` with its `Retry-After`, `error`), a delete's as `done`, `busy` or `error`, and a push-token registration's as `registered`, `busy` or `error`.
+  `rejected` is a `413`, final whoever sends it: the photo is over the backend's `RECEIPT_IMAGE_MAX_BYTES`, or its photo host refused it (over the Cloudinary plan's limit, or not an image it reads), or something on the way would not carry it.
+  The backend's `detail` is a sentence for people and says nothing the app may branch on, so the app cannot tell a photo that is too large from one the host cannot read, and words both as one state.
   A `404`, `409` or `410` says something about a scan only when it is the backend's own, which its `detail` body shows: every backend refusal carries one.
   A host with no app behind the URL, an offline tunnel and a backend from before the scan routes answer `404` too, and those are an `error` to try again, never a reason to give a photo a new scan ID or to drop a pending delete.
   Every scan request goes through `apiRequest` (`utils/api.ts`), whose time limit covers the whole exchange, the answer's body included, and cancels the request when it is up.
@@ -81,6 +87,8 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   An inbox change (every edit on the details screen saves the draft) runs, debounced, the upload lane and a store pass that only deletes, and it never puts off the timer of the next check.
   An upload a screen starts with `uploadScan` hands back to the loop's timer whatever it ends with, so a failed or refused upload is tried again after its backoff or `Retry-After`.
   The backend's `404`, or its `410` for the draft's current scan, moves the photo to a new scan ID with the same `capturedAt`.
+  A `413` to an upload marks the draft's scan `rejected`, which takes the photo out of the upload lane for good: nothing sends it again, and only another photo (`retakeScan`, a new scan ID) moves the receipt on.
+  Never store such a photo as `unreadable`: that tells the user to frame the receipt better, and the same photo picked again is refused again.
   A `503` or `429` to an upload holds back only the uploads until its `Retry-After`: the backend refuses every new photo while its photo host is down, and still answers for the scans it has.
   One to a status check or a delete means the scan store itself is down, and pauses every request.
   `uploadWaiting` is the inbox's word for a photo that waits rather than goes up: nothing is sending it, and a failed upload not yet tried again, a `Retry-After` or a missing connection holds it back.
@@ -176,6 +184,7 @@ The installation ID (`utils/installation.ts`) is a UUID stored once in the docum
   Each GitHub prerelease records its org update group in `expo-groups.json`.
 - Restoring a preview from before background scans keeps working with the synchronous `/receipt-items/` route, but it hides drafts whose photo was retaken: a retake is saved as `photo-<scanId>.<ext>`, and older bundles accept only `photo.<ext>`.
   Both snapshots name the retaken photo, so the draft stays on the device and comes back when a newer preview is published.
+  Those bundles read no `scan` at all, so a draft opens there whatever its scan status, a `rejected` one included, as a photo to scan their own way.
 - Expo Go QR links from `eas update` return a 403 for people who aren't members of the Expo project.
   To share, invite testers to the `org-ryan` org and use the org project's update, or share internal-distribution EAS builds.
   iOS builds need a paid Apple Developer account.
