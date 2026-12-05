@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { easProjectId } from '@/utils/eas-project';
 import { listDrafts, readDraft, type ReceiptDraft } from '@/utils/receipt-inbox';
 import { nextMorningDate } from '@/utils/receipt-morning';
+import { readSnapshot, writeSnapshot } from '@/utils/snapshot';
 
 const channelId = 'receipt-reminders';
 const threeHours = 3 * 60 * 60 * 1000;
@@ -188,15 +189,14 @@ const morningState = z.record(
   z.object({ date: z.iso.date(), status: z.enum(['pending', 'armed', 'finished']) }),
 );
 type MorningState = z.infer<typeof morningState>;
+const morningFiles = {
+  current: 'receipt-reminder-mornings.json',
+  previous: 'receipt-reminder-mornings-previous.json',
+  next: 'receipt-reminder-mornings-next.json',
+};
 
-function readMorningState(file: File): MorningState {
-  if (!file.exists) return {};
-  try {
-    return morningState.parse(JSON.parse(file.textSync()));
-  } catch {
-    return {};
-  }
-}
+const readMorningState = (): MorningState =>
+  readSnapshot(Paths.document, morningFiles, (stored) => morningState.parse(stored)) ?? {};
 
 type Reminder = {
   identifier: string;
@@ -284,8 +284,7 @@ async function reconcile() {
   );
   const requests = new Map(pending.map((request) => [request.identifier, request]));
   const drafts = listDrafts();
-  const file = new File(Paths.document, 'receipt-reminder-mornings.json');
-  const previous = readMorningState(file);
+  const previous = readMorningState();
   const { upcoming, state } = scheduledReminders(
     prefix,
     drafts,
@@ -349,9 +348,7 @@ async function reconcile() {
     }
   }
   if (JSON.stringify(previous) !== JSON.stringify(state)) {
-    const next = new File(Paths.document, 'receipt-reminder-mornings-next.json');
-    next.writeSync(JSON.stringify(state));
-    next.moveSync(file, { overwrite: true });
+    writeSnapshot(Paths.document, morningFiles, state);
   }
 }
 

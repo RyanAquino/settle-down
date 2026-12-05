@@ -107,7 +107,7 @@ The installation ID (`utils/installation.ts`) is a UUID stored once in the docum
 - **Small JSON files are replaced through `utils/snapshot.ts`.**
   Writing over a file can leave it truncated, and a move with `overwrite` deletes the old file before it moves the new one in (expo-file-system, on iOS and Android), so an app killed in between finds nothing under the name.
   `writeSnapshot` moves the last complete version aside as `previous` first, and `readSnapshot` falls back to it, so a kill at any point leaves the version from before the write or the one after it.
-  A draft's `draft.json` and the pending scan deletes (`scan-deletes.json`) are saved this way.
+  A draft's `draft.json`, the pending scan deletes (`scan-deletes.json`) and the reminders' record of which mornings are over (`receipt-reminder-mornings.json`) are saved this way.
 - **A retake or a retry is a new scan ID.**
   Scans are immutable on the server; reusing an ID for different bytes is a `409`.
   `removeDraft`, retakes and retries queue a delete for the scan they leave behind, and retakes and retries also dismiss its delivered push, which a tap would otherwise report as submitted or discarded.

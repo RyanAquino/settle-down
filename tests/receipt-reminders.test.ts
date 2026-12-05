@@ -12,7 +12,7 @@ import {
   scheduleVerificationReceiptReminder,
   syncReceiptReminders,
 } from '@/utils/receipt-reminders';
-import { samplePhoto, setupInboxFiles } from './support/inbox-files';
+import { disk, samplePhoto, setupInboxFiles } from './support/inbox-files';
 
 jest.mock('expo', () => ({
   ...jest.requireActual<typeof import('expo')>('expo'),
@@ -352,6 +352,30 @@ test('disabling then enabling notifications restores future reminders and keeps 
   await syncReceiptReminders();
   expect(pending.has(morningId)).toBe(false);
 });
+
+// Saving which mornings are over takes several changes to the disk, and overwriting
+// a file is itself two: the old one is deleted before the new one is moved in.
+test.each([1, 2, 3, 4])(
+  'an app stopped before change %i of saving a finished morning never alerts for it again',
+  async (change) => {
+    await createPhotoDraft(samplePhoto().uri);
+    await syncReceiptReminders();
+    expect(pending.has(morningId)).toBe(true);
+    // The morning passes, which the next sync records, and the app is killed as it does.
+    pending.delete(morningId);
+    jest.setSystemTime(new Date(2026, 11, 1, 12));
+    let changes = 0;
+    const stop = jest.spyOn(disk, 'beforeChange').mockImplementation(() => {
+      if (++changes === change) throw new Error('The app was stopped');
+    });
+    await syncReceiptReminders().catch(() => {});
+    stop.mockRestore();
+    // Launched again after a westward change, before 9 AM on that same morning.
+    jest.setSystemTime(new Date(2026, 11, 1, 8));
+    await syncReceiptReminders();
+    expect(pending.has(morningId)).toBe(false);
+  },
+);
 
 test.each([
   {},
