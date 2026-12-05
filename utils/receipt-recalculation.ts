@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { apiHeaders } from '@/utils/api';
+import { apiHeaders, apiRequest, type ApiAnswer } from '@/utils/api';
 import {
   allocationRequest,
   allocationSchema,
@@ -11,6 +11,9 @@ import {
 export type Recalculation = { allocation: ReceiptAllocation } | { error: string };
 
 const rejectionSchema = z.object({ detail: z.string() });
+// The backend recalculates by itself, with no one else to wait on, so an answer
+// that has not arrived in full after this long is not coming.
+const timeout = 15_000;
 
 // Asks the backend to split the receipt again with the deductions as a person
 // corrected them. The money math stays on the server; this only carries the
@@ -20,27 +23,30 @@ export async function recalculateReceipt(
   receipt: ReceiptData,
   adjustments: ReceiptAdjustment[],
 ): Promise<Recalculation> {
-  let response: Response;
+  let answer: ApiAnswer;
   try {
-    response = await fetch(`${apiBaseUrl}/api/v1/receipts/allocations/`, {
-      method: 'POST',
-      headers: apiHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(allocationRequest(receipt, adjustments)),
-    });
+    answer = await apiRequest(
+      `${apiBaseUrl}/api/v1/receipts/allocations/`,
+      {
+        method: 'POST',
+        headers: apiHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(allocationRequest(receipt, adjustments)),
+      },
+      timeout,
+    );
   } catch {
     return { error: 'Couldn’t reach the server. Check your connection and try again.' };
   }
-  const body: unknown = await response.json().catch(() => null);
-  if (response.status === 422) {
-    const rejection = rejectionSchema.safeParse(body);
+  if (answer.status === 422) {
+    const rejection = rejectionSchema.safeParse(answer.body);
     return {
       error: rejection.success
         ? rejection.data.detail
         : 'These discounts can’t be applied to the items chosen.',
     };
   }
-  const parsed = allocationSchema.safeParse(body);
-  if (!response.ok || !parsed.success) {
+  const parsed = allocationSchema.safeParse(answer.body);
+  if (!answer.ok || !parsed.success) {
     return { error: 'Couldn’t recalculate the receipt. Please try again.' };
   }
   return { allocation: parsed.data };

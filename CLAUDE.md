@@ -61,7 +61,7 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   It never throws; each answer comes back as a kind (`scan`, `missing`, `deleted`, `conflict`, `too-large`, `busy` with its `Retry-After`, `error`), and a delete's as `done`, `busy` or `error`.
   A `404`, `409` or `410` says something about a scan only when it is the backend's own, which its `detail` body shows: every backend refusal carries one.
   A host with no app behind the URL, an offline tunnel and a backend from before the scan routes answer `404` too, and those are an `error` to try again, never a reason to give a photo a new scan ID or to drop a pending delete.
-  Every request goes through `apiRequest` (`utils/api.ts`), whose time limit covers the whole exchange, the answer's body included, and cancels the request when it is up.
+  Every scan request goes through `apiRequest` (`utils/api.ts`), whose time limit covers the whole exchange, the answer's body included, and cancels the request when it is up.
   `fetch` resolves at the response headers and Android's HTTP client has no timeout of its own, so a limit that ended at the headers left a stalled body holding the single-flight loop until the app was restarted.
   An upload cannot resume, so its time limit grows with the photo's size instead of cutting a large photo off at the same point on every try: the time to send it at about 0.5 Mbps, plus a minute for the backend's answer (`uploadAnswerTime`).
   That minute comes from the backend, which has the photo only once all of it is sent and answers after hosting it: 50 seconds for Cloudinary at its slowest (four connection tries of 5 seconds, its `CLOUDINARY_CONNECT_TIMEOUT`, then one read of up to 30, its `UPSTREAM_HTTP_TIMEOUT`), 5 for a Redis or broker call that times out, and 5 for the answer to travel.
@@ -100,6 +100,7 @@ The installation ID (`utils/installation.ts`) is a UUID stored once in the docum
   From a backend that reports `reconciliation`, `cost` is each line's share after every discount, coupon, points and surcharge, and `list_price` is the printed price.
   While `reconciliation.status` is not `reconciled`, every `cost` is 0 so nothing can be split, and the details screen shows printed prices and the **Discounts & points** review.
   Corrections go to `POST /api/v1/receipts/allocations/` (`utils/receipt-recalculation.ts`) and the result is stored in the draft as `edits.allocation`, with `edits.adjustments` the corrected lines; sync stays blocked while they are out of step.
+  The request goes through `apiRequest` with a 15 second limit, so a recalculation that gets no answer ends as an error that can be retried instead of leaving the review waiting.
   Never compute deduction shares in the app: the rules live in the backend.
 - **A scan answer never outlives its draft.**
   Every saved server answer re-reads the draft in the same synchronous step and applies only while the draft still waits on that scan ID, so a late answer cannot bring back a discarded or submitted draft or overwrite a retake.
