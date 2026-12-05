@@ -148,7 +148,11 @@ function presentation({ request }: Notifications.Notification) {
   return visibility(true);
 }
 
-export function startReceiptReminders(navigate: (href: Href) => void) {
+// How a notification tap opens its screen: `push` puts it over the one on top, and
+// `navigate` reuses the top screen when it is the same route.
+type TapRouter = { navigate: (href: Href) => void; push: (href: Href) => void };
+
+export function startReceiptReminders(router: TapRouter) {
   if (!native) return;
   const handler: Notifications.NotificationHandler = {
     handleNotification: (notification) => Promise.resolve(presentation(notification)),
@@ -171,21 +175,28 @@ export function startReceiptReminders(navigate: (href: Href) => void) {
   // The first-launch request has its answers, which may have allowed notifications.
   const answered = subscribeToPermissionRequest(resume);
   let lastTap = '';
+  // A receipt opens over whatever is on screen, so Back returns there. Only its own
+  // screen is reused: on any other screen of the same route, `navigate` would turn
+  // another receipt's screen into this one's and drop that receipt from the history.
+  function openReceipt(draftId: string, href: Href) {
+    if (focused?.id === draftId) router.navigate(href);
+    else router.push(href);
+  }
   function openReminder(draftIds: string[], token: string) {
     if (draftIds.length > 1) {
-      navigate('/inbox');
+      router.navigate('/inbox');
       return;
     }
     const draft = readDraft(draftIds[0]);
     if (!draft) {
-      navigate({ pathname: '/inbox', params: { missingReceipt: token } });
+      router.navigate({ pathname: '/inbox', params: { missingReceipt: token } });
     } else if (draft.receipt) {
-      navigate({
+      openReceipt(draft.id, {
         pathname: '/receipt-details',
         params: { draftId: draft.id, reminder: token },
       });
     } else {
-      navigate(prepareScan({ draftId: draft.id, reminder: token }));
+      openReceipt(draft.id, prepareScan({ draftId: draft.id, reminder: token }));
     }
   }
   // A scan result opens the draft still waiting on that scan. A retake or a
@@ -193,21 +204,21 @@ export function startReceiptReminders(navigate: (href: Href) => void) {
   function openScanResult({ scanId, status }: ScanResult, token: string) {
     const draft = listDrafts().find((candidate) => candidate.scan?.id === scanId);
     if (!draft) {
-      navigate({ pathname: '/inbox', params: { staleScan: token } });
+      router.navigate({ pathname: '/inbox', params: { staleScan: token } });
     } else if (draft.receipt) {
-      navigate({ pathname: '/receipt-details', params: { draftId: draft.id } });
+      openReceipt(draft.id, { pathname: '/receipt-details', params: { draftId: draft.id } });
     } else {
       switch (status) {
         case 'ready':
         case 'needs_review':
           // The loading screen fetches and saves the result, then opens the details.
-          navigate(prepareScan({ draftId: draft.id }));
+          openReceipt(draft.id, prepareScan({ draftId: draft.id }));
           break;
         case 'unreadable':
-          navigate(prepareScan({ draftId: draft.id, retake: true }));
+          openReceipt(draft.id, prepareScan({ draftId: draft.id, retake: true }));
           break;
         case 'failed':
-          navigate(prepareScan({ draftId: draft.id, retry: scanId }));
+          openReceipt(draft.id, prepareScan({ draftId: draft.id, retry: scanId }));
           break;
       }
     }

@@ -46,9 +46,11 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   A notification tap can put another screen on top of it, and `router` acts on the top screen, so it never navigates while covered.
   An upload that fails meanwhile is handled once it is back on top, unless the photo has gone up by then.
   A draft submitted or discarded on another screen takes this one out of the history (a `POP` dispatched from its own navigation), or, while it is on top, replaces it with the inbox and its "already submitted or discarded" notice.
+  It leaves the history the same way once its receipt's details open above it, from a tap or from the inbox a tap led to (`useLeaveWhenReopened`): back on top it would open that result a second time.
 - `inbox.tsx` lists drafts with their scan status (`draftStatus`) and refreshes on every inbox change.
 - `receipt-details.tsx` is the large screen (~1700 lines).
   It opens a saved draft (`draftId`), or inline mock data when `useMockData=true`.
+  It uses `useLeaveWhenReopened` too, so a receipt never has two details screens in the history, each editing and able to submit it.
   It fetches groups, then the selected group's users, lets the user edit costs, tax and date, and POSTs `/api/v1/settle-up/transactions/`.
   All three go through `apiRequest`, so none waits without end: a list is given up on after 15 seconds and asked for again, and the transaction after 130, which reports it as unconfirmed like a lost answer (the backend may make four calls of up to 30 seconds to Settle Up before it answers).
   It has its own `retryApiCall` helper.
@@ -88,6 +90,7 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   It hides a scan-result push, banner, sound and Notification Center entry, while its receipt is on screen: on the loading screen, and on the details, which a poll can open a moment before the push arrives.
   On return to the app it dismisses the push the phone showed meanwhile for the receipt still on screen.
   It routes taps from a cold start and a running app through one lookup.
+  A tap pushes its receipt over whatever is on screen, so Back returns there, and navigates only when that receipt is already the one on screen: `router.navigate` reuses any top screen of the same route, which would turn another receipt's screen into this one's.
   It registers the push token whenever notifications are allowed, however they were allowed: after the first-launch request answers, or on return to the app from Settings.
   That happens once per launch, and again after notifications are turned off and on.
 

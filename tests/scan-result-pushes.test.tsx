@@ -127,6 +127,8 @@ const push = (scanId: string, status = 'ready') =>
     },
   }) as unknown as Notifications.Notification;
 const listed = () => mockPhone.delivered.map(({ request }) => request.identifier);
+const tap = (notification: Notifications.Notification) =>
+  act(() => mockPhone.tapped!({ actionIdentifier: 'open', notification }));
 
 // A push arrives as on iOS: the app decides how it shows while it is in front, and the
 // phone shows it by itself otherwise. Returns whether a banner dropped over the app.
@@ -198,6 +200,7 @@ async function waitOnA() {
 // The sync loop saves a result into its draft.
 const saveResult = (draftId: string, shop: string) =>
   act(() => saveDraft({ ...readDraft(draftId)!, receipt: receipt(shop) }));
+const back = () => act(() => router.back());
 
 test('a push for the receipt on screen is not shown or listed, on its waiting screen or on its details', async () => {
   const { a, b } = await waitOnA();
@@ -248,3 +251,100 @@ test.each([
     expect(listed()).toEqual([`push-${b.scanId}`]);
   },
 );
+
+// A tap on B's push puts B's details over A's waiting screen. What A's own push, or
+// the inbox, then does to the history, and where Back leads from A's details.
+describe('a receipt opened while another screen covers its waiting screen', () => {
+  async function coverWithB() {
+    const drafts = await waitOnA();
+    await tap(push(drafts.b.scanId));
+    expect(history()).toEqual(['index', 'loading', `details ${drafts.b.id}`]);
+    expect(screen.getByText('Shop B')).toBeOnTheScreen();
+    return drafts;
+  }
+  // A's details show once: Back leads to B's details, then home, and never to A again.
+  async function expectOnceThenBack({ a, b }: Awaited<ReturnType<typeof waitOnA>>) {
+    await waitFor(() => expect(screen.getByText('Shop A')).toBeOnTheScreen());
+    expect(history()).toEqual(['index', `details ${b.id}`, `details ${a.id}`]);
+    await back();
+    expect(history()).toEqual(['index', `details ${b.id}`]);
+    expect(screen.getByText('Shop B')).toBeOnTheScreen();
+    await back();
+    expect(history()).toEqual(['index']);
+    expect(screen.getByText('Home')).toBeOnTheScreen();
+  }
+
+  test('its push tapped before the result is saved shows its details once', async () => {
+    const drafts = await coverWithB();
+    await tap(push(drafts.a.scanId));
+    // A second waiting screen fetches the result; the first is still under B's details.
+    expect(history()).toEqual(['index', 'loading', `details ${drafts.b.id}`, 'loading']);
+    await saveResult(drafts.a.id, 'Shop A');
+    await expectOnceThenBack(drafts);
+  });
+
+  test('its push tapped after the result was saved opens over the other receipt, not in its place', async () => {
+    const drafts = await coverWithB();
+    await saveResult(drafts.a.id, 'Shop A');
+    expect(history()).toEqual(['index', 'loading', `details ${drafts.b.id}`]);
+    await tap(push(drafts.a.scanId));
+    await expectOnceThenBack(drafts);
+  });
+
+  test('opening it from the inbox shows its details once too', async () => {
+    const drafts = await coverWithB();
+    await saveResult(drafts.a.id, 'Shop A');
+    // As the inbox opens a scanned receipt.
+    await act(() =>
+      router.push({ pathname: '/receipt-details', params: { draftId: drafts.a.id } }),
+    );
+    await expectOnceThenBack(drafts);
+  });
+
+  test('a result nobody opened meanwhile still opens once its waiting screen is back', async () => {
+    const { a } = await coverWithB();
+    await saveResult(a.id, 'Shop A');
+    await back();
+    await waitFor(() => expect(screen.getByText('Shop A')).toBeOnTheScreen());
+    expect(history()).toEqual(['index', `details ${a.id}`]);
+  });
+});
+
+test('a tap for a receipt whose details are further down the history leaves it one details screen', async () => {
+  const { a, b } = await waitOnA();
+  await saveResult(a.id, 'Shop A');
+  await waitFor(() => expect(screen.getByText('Shop A')).toBeOnTheScreen());
+  await tap(push(b.scanId));
+  expect(history()).toEqual(['index', `details ${a.id}`, `details ${b.id}`]);
+
+  // Two details screens of one receipt would each edit it, and could each submit it.
+  await tap(push(a.scanId));
+  expect(history()).toEqual(['index', `details ${b.id}`, `details ${a.id}`]);
+  expect(screen.getByText('Shop A')).toBeOnTheScreen();
+  await back();
+  expect(screen.getByText('Shop B')).toBeOnTheScreen();
+  await back();
+  expect(screen.getByText('Home')).toBeOnTheScreen();
+});
+
+test('a tap for the receipt on screen reuses its screen, and one for another receipt keeps it underneath', async () => {
+  const { a, b } = await waitOnA();
+  const c = await act(() => createPhotoDraft(samplePhoto().uri));
+  // A's own push, for a photo that could not be read, opens the camera in its waiting screen.
+  await tap(push(a.scanId, 'unreadable'));
+  expect(history()).toEqual(['index', 'loading']);
+  expect(screen.getByText('Camera')).toBeOnTheScreen();
+
+  // Another receipt's waiting screen opens over it and leaves it there.
+  await tap(push(c.scan!.id));
+  expect(history()).toEqual(['index', 'loading', 'loading']);
+  await tap(push(b.scanId));
+  expect(history()).toEqual(['index', 'loading', 'loading', `details ${b.id}`]);
+  // B's own push changes nothing while B is open.
+  mockPhone.delivered = [];
+  await tap({ ...push(b.scanId), date: 789 });
+  expect(history()).toEqual(['index', 'loading', 'loading', `details ${b.id}`]);
+  await back();
+  await back();
+  expect(screen.getByText('Camera')).toBeOnTheScreen();
+});

@@ -34,6 +34,8 @@ Run `npm start` for the Expo dev server, or `npm run ios` / `npm run android` fo
   Save camera captures and library imports in the Receipt Inbox before upload.
   When offline or after upload retries are exhausted, return users to the inbox; the photo uploads by itself once the app is online.
   A notification tap can cover the upload screen, and `router` acts on the top screen, so a covered upload screen never uses `router`: it handles a failed upload once it is back on top, and when its draft disappears it removes only itself from the history.
+  A tap opens its receipt over whatever is on screen with `router.push`, so Back returns there, and uses `router.navigate` only when that receipt is already on screen.
+  A receipt's upload screen or details leave the history once the same receipt's details open above them (`useLeaveWhenReopened`), so going back never shows a receipt twice.
 - Scans run in the background: `utils/scan-api.ts` talks to the scan routes, and `utils/scan-sync.ts` uploads waiting photos, checks scans being read, saves results into their draft, and deletes the server copy.
   A retake or retry is always a new scan ID.
   Never let a late server answer recreate a removed draft or overwrite a newer scan.

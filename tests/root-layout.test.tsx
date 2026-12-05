@@ -1,13 +1,13 @@
 import { StrictMode } from 'react';
 import { render } from '@testing-library/react-native';
-import { useRootNavigationState } from 'expo-router';
+import { router, useRootNavigationState } from 'expo-router';
 import { requestPermissionsOnce } from '@/utils/permissions';
 import { startReceiptReminders } from '@/utils/receipt-reminder-lifecycle';
 import RootLayout from '../app/_layout';
 
 jest.mock('expo-router', () => ({
   Stack: () => null,
-  router: { navigate: jest.fn() },
+  router: { navigate: jest.fn(), push: jest.fn() },
   useRootNavigationState: jest.fn(),
 }));
 jest.mock('@/utils/permissions', () => ({
@@ -42,6 +42,8 @@ test('the first-launch permission request starts once navigation is ready, after
   );
   // Strict Mode runs the effect twice; the request itself asks once per launch.
   expect(requestPermissionsOnce).toHaveBeenCalled();
+  // Notification taps open their screens with the app's router.
+  expect(startReceiptReminders).toHaveBeenCalledWith(router);
   // The lifecycle is listening before the answers can come in.
   expect(jest.mocked(startReceiptReminders).mock.invocationCallOrder[0]).toBeLessThan(
     jest.mocked(requestPermissionsOnce).mock.invocationCallOrder[0],

@@ -19,6 +19,7 @@ import { confirmDiscardDraft } from '@/utils/discard-draft';
 import { dismissScanNotifications } from '@/utils/scan-notifications';
 import { retakeScan, retryScan, syncScans, uploadScan } from '@/utils/scan-sync';
 import { useActiveReceiptDraft } from '@/utils/use-active-receipt-draft';
+import { useLeaveWhenReopened } from '@/utils/use-leave-when-reopened';
 import { pendingScan, releaseScan } from '@/utils/scan-request';
 
 const scanSteps = [
@@ -93,6 +94,7 @@ function ScanReceipt({ id }: { id: string }) {
   const whenBack = useRef<(() => void) | null>(null);
 
   useActiveReceiptDraft(draftId || undefined);
+  useLeaveWhenReopened(draftId || undefined);
   useFocusEffect(
     useCallback(() => {
       setFocused(true);

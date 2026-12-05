@@ -60,6 +60,7 @@ import {
 } from '@/utils/receipt-inbox';
 import { dismissScanNotifications } from '@/utils/scan-notifications';
 import { useActiveReceiptDraft } from '@/utils/use-active-receipt-draft';
+import { useLeaveWhenReopened } from '@/utils/use-leave-when-reopened';
 import { retryApiCall } from '@/utils/retry';
 import { previewReceipt, reconcileReceipt } from '@/utils/receipt-preview';
 import { recalculateReceipt } from '@/utils/receipt-recalculation';
@@ -182,6 +183,7 @@ function ReceiptEditor({
   reminder: string;
 }) {
   useActiveReceiptDraft(draft?.id);
+  useLeaveWhenReopened(draft?.id);
   const insets = useSafeAreaInsets();
   // Opening a receipt clears its own scan-result notification, and no other.
   const scanId = draft?.scan?.id;

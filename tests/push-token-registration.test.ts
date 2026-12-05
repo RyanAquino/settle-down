@@ -85,7 +85,7 @@ function launch() {
     return Promise.resolve(new Response(null, { status: 204 }));
   });
   // As the root layout starts them once navigation is ready.
-  const stop = lifecycle.startReceiptReminders(jest.fn());
+  const stop = lifecycle.startReceiptReminders({ navigate: jest.fn(), push: jest.fn() });
   const request = permissions.requestPermissionsOnce();
   return { stop, request };
 }

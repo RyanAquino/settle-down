@@ -225,6 +225,24 @@ test('a result that arrives under another receipt opens once its waiting screen 
   expect(history()).toEqual(['index', 'receipt-details']);
 });
 
+test('a result opened from another screen while its waiting screen was covered takes that screen out of the history', async () => {
+  const draft = await waitOnNewPhoto();
+  await act(() => saveDraft({ ...draft, scan: { ...draft.scan!, status: 'queued' } }));
+  await openOtherReceipt();
+  await act(() => saveDraft({ ...readDraft(draft.id)!, receipt: receiptSchema.parse(receipt) }));
+  expect(history()).toEqual(['index', 'loading', 'receipt-details']);
+  // A tap on its own push, or the inbox, opens the result over the other receipt.
+  await act(() => router.push({ pathname: '/receipt-details', params: { draftId: draft.id } }));
+  expect(history()).toEqual(['index', 'receipt-details', 'receipt-details']);
+  expect(screen.getByText(`Details ${draft.id}`)).toBeOnTheScreen();
+
+  // Back never shows that result a second time.
+  await act(() => router.back());
+  expect(screen.getByText('Details other')).toBeOnTheScreen();
+  await act(() => router.back());
+  expect(screen.getByText('Home')).toBeOnTheScreen();
+});
+
 test('a photo that went up while another screen covered its failed upload stays to be read', async () => {
   const finish = holdUpload();
   const draft = await waitOnNewPhoto();

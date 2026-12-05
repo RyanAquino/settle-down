@@ -10,7 +10,7 @@ import { startScanSync } from '@/utils/scan-sync';
 export default function RootLayout() {
   const ready = Boolean(useRootNavigationState()?.key);
   useEffect(() => {
-    if (ready) return startReceiptReminders((href) => router.navigate(href));
+    if (ready) return startReceiptReminders(router);
   }, [ready]);
   // The first launch asks for the camera and notifications, back to back, once.
   useEffect(() => {

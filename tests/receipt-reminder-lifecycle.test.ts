@@ -90,6 +90,8 @@ const notification: Notifications.Notification = {
 const response = { notification, actionIdentifier: 'open' } as Notifications.NotificationResponse;
 const getLast = jest.mocked(Notifications.getLastNotificationResponse);
 const parse = jest.mocked(parseReceiptReminder);
+// What the root layout hands over: the router a tap opens its screen with.
+const tapRouter = () => ({ navigate: jest.fn<void, [Href]>(), push: jest.fn<void, [Href]>() });
 
 beforeEach(() => {
   getLast.mockReturnValue(null);
@@ -120,12 +122,13 @@ test.each([
 
 test('cold and live delivery of the same tap navigates once and clears native state', () => {
   getLast.mockReturnValue(response);
-  const navigate = jest.fn();
-  const stop = startReceiptReminders(navigate);
+  const router = tapRouter();
+  const stop = startReceiptReminders(router);
   const listener = jest.mocked(Notifications.addNotificationResponseReceivedListener).mock
     .calls[0][0];
   listener(response);
-  expect(navigate.mock.calls).toEqual([['/inbox']]);
+  expect(router.navigate.mock.calls).toEqual([['/inbox']]);
+  expect(router.push).not.toHaveBeenCalled();
   expect(Notifications.clearLastNotificationResponse).toHaveBeenCalledTimes(1);
   stop?.();
 });
@@ -141,15 +144,16 @@ test.each([
       ReturnType<typeof readDraft>
     >);
   getLast.mockReturnValue(response);
-  const navigate = jest.fn<void, [Href]>();
-  startReceiptReminders(navigate)?.();
+  const router = tapRouter();
+  startReceiptReminders(router)?.();
+  expect(router.navigate).not.toHaveBeenCalled();
   if (scanned) {
-    expect(navigate).toHaveBeenCalledWith({
+    expect(router.push).toHaveBeenCalledWith({
       pathname,
       params: { draftId: 'a', reminder: 'morning-123' },
     });
   } else {
-    const [target] = navigate.mock.calls[0];
+    const [target] = router.push.mock.calls[0];
     if (typeof target === 'string') throw new Error('Expected a route with a scan ID');
     const request = target.params?.request;
     expect(target).toEqual({ pathname, params: { request } });
@@ -161,18 +165,19 @@ test('a stale single tap opens the inbox with a new notice', () => {
   parse.mockReturnValue({ draftIds: ['a'] });
   jest.mocked(readDraft).mockReturnValue(null);
   getLast.mockReturnValue(response);
-  const navigate = jest.fn();
-  startReceiptReminders(navigate)?.();
-  expect(navigate).toHaveBeenCalledWith({
+  const router = tapRouter();
+  startReceiptReminders(router)?.();
+  expect(router.navigate).toHaveBeenCalledWith({
     pathname: '/inbox',
     params: { missingReceipt: 'morning-123' },
   });
+  expect(router.push).not.toHaveBeenCalled();
 });
 
 test('delivery replaces a group with the remaining receipt and presents the replacement once', async () => {
   const previousState = AppState.currentState;
   AppState.currentState = 'active';
-  const stop = startReceiptReminders(jest.fn());
+  const stop = startReceiptReminders(tapRouter());
   const previousScreen = setActiveReceiptDraft('b');
   const currentScreen = setActiveReceiptDraft('a');
   previousScreen();
@@ -285,13 +290,14 @@ test.each([
       .mocked(listDrafts)
       .mockReturnValue([{ ...scanDraft({ id: otherScanId }), id: 'other' }, scanDraft({})]);
     getLast.mockReturnValue(scanPush(status, 'cold'));
-    const navigate = jest.fn<void, [Href]>();
-    const stop = startReceiptReminders(navigate);
+    const router = tapRouter();
+    const stop = startReceiptReminders(router);
     const listener = jest.mocked(Notifications.addNotificationResponseReceivedListener).mock
       .lastCall![0];
     listener(scanPush(status, 'cold'));
     listener(scanPush(status, 'live'));
-    expect(navigate.mock.calls.map(([href]) => loadingInput(href))).toEqual([input, input]);
+    expect(router.push.mock.calls.map(([href]) => loadingInput(href))).toEqual([input, input]);
+    expect(router.navigate).not.toHaveBeenCalled();
     expect(Notifications.clearLastNotificationResponse).toHaveBeenCalledTimes(2);
     stop?.();
   },
@@ -301,28 +307,57 @@ test('a push for a receipt already scanned opens its details, and a stale one sa
   parse.mockReturnValue(null);
   jest.mocked(listDrafts).mockReturnValue([scanDraft({}, true)]);
   getLast.mockReturnValue(scanPush('ready'));
-  const navigate = jest.fn();
-  startReceiptReminders(navigate)?.();
-  expect(navigate).toHaveBeenLastCalledWith({
-    pathname: '/receipt-details',
-    params: { draftId: 'draft-1' },
-  });
+  const router = tapRouter();
+  startReceiptReminders(router)?.();
+  expect(router.push.mock.calls).toEqual([
+    [{ pathname: '/receipt-details', params: { draftId: 'draft-1' } }],
+  ]);
 
   // Submitted, discarded, or retaken under a new scan since.
   jest.mocked(listDrafts).mockReturnValue([scanDraft({ id: otherScanId })]);
   getLast.mockReturnValue(scanPush('ready', 'later'));
-  startReceiptReminders(navigate)?.();
-  expect(navigate).toHaveBeenLastCalledWith({
-    pathname: '/inbox',
-    params: { staleScan: 'later-456' },
+  startReceiptReminders(router)?.();
+  expect(router.navigate.mock.calls).toEqual([
+    [{ pathname: '/inbox', params: { staleScan: 'later-456' } }],
+  ]);
+  expect(router.push).toHaveBeenCalledTimes(1);
+});
+
+test('a tap opens its receipt over another receipt’s screen, and reuses only its own', () => {
+  jest.mocked(listDrafts).mockReturnValue([scanDraft({}, true)]);
+  jest.mocked(readDraft).mockReturnValue(scanDraft({}, true));
+  const router = tapRouter();
+  const stop = startReceiptReminders(router);
+  const tap = jest.mocked(Notifications.addNotificationResponseReceivedListener).mock.lastCall![0];
+  const details = { pathname: '/receipt-details', params: { draftId: 'draft-1' } };
+
+  // Navigating would turn the other receipt's details into this one's, in place.
+  parse.mockReturnValue(null);
+  const other = setActiveReceiptDraft('other');
+  tap(scanPush('ready', 'over-another'));
+  expect(router.push.mock.calls).toEqual([[details]]);
+  expect(router.navigate).not.toHaveBeenCalled();
+  other();
+
+  const own = setActiveReceiptDraft('draft-1');
+  tap(scanPush('ready', 'on-its-own'));
+  expect(router.navigate.mock.calls).toEqual([[details]]);
+  parse.mockReturnValue({ draftIds: ['draft-1'] });
+  tap({ ...response, notification: { ...notification, date: 789 } });
+  expect(router.navigate).toHaveBeenLastCalledWith({
+    pathname: '/receipt-details',
+    params: { draftId: 'draft-1', reminder: 'morning-789' },
   });
+  expect(router.push).toHaveBeenCalledTimes(1);
+  own();
+  stop?.();
 });
 
 test('a scan result shows unless its receipt is on screen, and checks scans at once', async () => {
   parse.mockReturnValue(null);
   const previousState = AppState.currentState;
   AppState.currentState = 'active';
-  const stop = startReceiptReminders(jest.fn());
+  const stop = startReceiptReminders(tapRouter());
   const handle = jest.mocked(Notifications.setNotificationHandler).mock.lastCall![0]!
     .handleNotification;
   const push = scanPush('ready').notification;
@@ -357,7 +392,7 @@ test('a scan result shows unless its receipt is on screen, and checks scans at o
 
 test('coming back to the app clears the push of the receipt on screen, and no other', () => {
   const listen = jest.spyOn(AppState, 'addEventListener');
-  const stop = startReceiptReminders(jest.fn());
+  const stop = startReceiptReminders(tapRouter());
   const comeBack = () => listen.mock.lastCall![1]('active');
   comeBack();
   expect(dismissScanNotifications).not.toHaveBeenCalled();
@@ -384,7 +419,7 @@ test('push tokens register once per launch where push can arrive, after permissi
   const flush = () => new Promise((resolve) => setImmediate(resolve));
   const listen = jest.spyOn(AppState, 'addEventListener');
   jest.mocked(pushAvailable).mockReturnValue(false);
-  let stop = startReceiptReminders(jest.fn());
+  let stop = startReceiptReminders(tapRouter());
   await flush();
   expect(getReminderPermissionSnapshot()).toBe('enabled');
   expect(registerPushToken).not.toHaveBeenCalled();
@@ -392,7 +427,7 @@ test('push tokens register once per launch where push can arrive, after permissi
 
   jest.mocked(pushAvailable).mockReturnValue(true);
   jest.mocked(registerPushToken).mockResolvedValueOnce(false).mockResolvedValue(true);
-  stop = startReceiptReminders(jest.fn());
+  stop = startReceiptReminders(tapRouter());
   await flush();
   expect(registerPushToken).toHaveBeenCalledTimes(1);
   // A failed registration is tried again the next time the app comes forward.
@@ -409,7 +444,7 @@ test('push tokens register once per launch where push can arrive, after permissi
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 test('a receipt saved or left for later keeps its reminders in step through the inbox, and asks for nothing', async () => {
-  const stop = startReceiptReminders(jest.fn());
+  const stop = startReceiptReminders(tapRouter());
   await flush();
   jest.mocked(syncReceiptReminders).mockClear();
   const [inboxChanged] = jest.mocked(subscribeToInbox).mock.lastCall!;
@@ -424,7 +459,7 @@ test('notifications allowed at the first-launch prompt register the push token o
   jest.mocked(pushAvailable).mockReturnValue(true);
   jest.mocked(registerPushToken).mockResolvedValue(true);
   jest.mocked(getReceiptReminderPermission).mockResolvedValue('undetermined');
-  const stop = startReceiptReminders(jest.fn());
+  const stop = startReceiptReminders(tapRouter());
   await flush();
   expect(getReminderPermissionSnapshot()).toBe('undetermined');
   expect(registerPushToken).not.toHaveBeenCalled();
@@ -449,7 +484,7 @@ test('notifications turned on in Settings register on return to the app, and aga
   jest.mocked(pushAvailable).mockReturnValue(true);
   jest.mocked(registerPushToken).mockResolvedValue(true);
   jest.mocked(getReceiptReminderPermission).mockResolvedValue('denied');
-  const stop = startReceiptReminders(jest.fn());
+  const stop = startReceiptReminders(tapRouter());
   await flush();
   const resume = async (permission: 'enabled' | 'denied') => {
     jest.mocked(getReceiptReminderPermission).mockResolvedValue(permission);
@@ -477,7 +512,7 @@ test('a registration that finishes after notifications were turned off registers
     .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
     .mockResolvedValue(true);
   jest.mocked(getReceiptReminderPermission).mockResolvedValue('denied');
-  const stop = startReceiptReminders(jest.fn());
+  const stop = startReceiptReminders(tapRouter());
   await flush();
   const resume = async (permission: 'enabled' | 'denied') => {
     jest.mocked(getReceiptReminderPermission).mockResolvedValue(permission);

@@ -19,7 +19,9 @@ jest.mock('expo-router', () => ({
     useEffect(effect, [effect]);
   },
   useLocalSearchParams: jest.fn(),
+  useNavigation: () => ({ addListener: () => () => {} }),
   usePreventRemove: jest.fn(),
+  useRoute: () => ({ key: 'receipt-details' }),
   router: { back: jest.fn() },
 }));
 jest.mock('react-native-safe-area-context', () => ({

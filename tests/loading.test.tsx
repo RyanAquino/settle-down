@@ -48,9 +48,14 @@ jest.mock('expo-router', () => ({
   },
   useLocalSearchParams: jest.fn(),
   useNavigation: () => mockNavigation,
+  useRoute: () => ({ key: 'loading' }),
   router: { back: jest.fn(), canGoBack: () => true, replace: jest.fn(), dismissTo: jest.fn() },
 }));
-const mockNavigation = { dispatch: jest.fn(), getState: () => ({ key: 'stack' }) };
+const mockNavigation = {
+  addListener: () => () => {},
+  dispatch: jest.fn(),
+  getState: () => ({ key: 'stack' }),
+};
 jest.mock('@react-native-community/netinfo', () => ({
   __esModule: true,
   default: { fetch: jest.fn(), addEventListener: jest.fn() },
