@@ -69,12 +69,16 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   If the backend raises either timeout, raise `uploadAnswerTime` with it: a phone that gives up sooner never sees the `503` and its `Retry-After`, and sends the whole photo again after a backoff of seconds.
   Each upload also sends `captured_label`, the capture time as this phone's clock shows it ("12:13 AM" or "00:13"), which the backend uses in the push; it is kept to the one short line the backend accepts, since a refused upload would only be retried.
   Hermes reads the clock from the locale alone, so `phoneClock()` (`utils/clock.ts`) adds the iPhone's 24-Hour Time switch, which iOS keeps in the global user defaults (`AppleICUForce24HourTime`, `AppleICUForce12HourTime`) and React Native's `Settings` reads.
-- `utils/scan-sync.ts` is a single-flight loop started by the root layout.
-  It runs on launch, on return to the foreground, on a NetInfo reconnect and (debounced) on inbox changes, and polls from 2 to 10 seconds while a scan is queued or processing.
-  It uploads drafts still `uploading`, checks queued and processing scans, saves results, and then deletes the server scan through the persisted list in `utils/scan-deletes.ts`.
-  An inbox change (every edit on the details screen saves the draft) runs a pass that only uploads, and it never puts off the timer of the next check.
+- `utils/scan-sync.ts` is the sync loop started by the root layout, in two lanes that never wait on each other; each lane runs one pass at a time.
+  The store lane asks about scans the backend already has: it sends the deletes queued in `utils/scan-deletes.ts`, checks queued and processing scans, and saves their results.
+  The upload lane sends drafts still `uploading`, newest first and one photo at a time.
+  A photo can take minutes to go up and a status check a moment, so a receipt that is ready is picked up while another photo is going up or keeps being refused; never make a status check or a delete wait for an upload.
+  Both lanes run on launch, on return to the foreground, on a NetInfo reconnect and on the timer, which polls from 2 to 10 seconds while a scan is queued or processing.
+  An inbox change (every edit on the details screen saves the draft) runs, debounced, the upload lane and a store pass that only deletes, and it never puts off the timer of the next check.
   An upload a screen starts with `uploadScan` hands back to the loop's timer whatever it ends with, so a failed or refused upload is tried again after its backoff or `Retry-After`.
-  The backend's `404`, or its `410` for the draft's current scan, moves the photo to a new scan ID with the same `capturedAt`; a `503` or `429` to an upload, a status check or a delete pauses every request until its `Retry-After`.
+  The backend's `404`, or its `410` for the draft's current scan, moves the photo to a new scan ID with the same `capturedAt`.
+  A `503` or `429` to an upload holds back only the uploads until its `Retry-After`: the backend refuses every new photo while its photo host is down, and still answers for the scans it has.
+  One to a status check or a delete means the scan store itself is down, and pauses every request.
   A delete leaves the list on the backend's `204` (it answers that even for a scan it never had), or on its own word that the scan is unknown or deleted; any other answer keeps it for the next sync.
 - `utils/scan-notifications.ts` parses `scan-result` pushes, registers the Expo push token and dismisses one receipt's delivered notifications.
   Push is available only on iOS in Expo Go (`pushAvailable`); native builds set `enableRemoteNotifications: false` and have no FCM config.

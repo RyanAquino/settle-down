@@ -18,28 +18,34 @@ import { deleteScan, getScan, putScan, type ScanOut } from '@/utils/scan-api';
 import { pendingScanDeletes, queueScanDelete, settleScanDelete } from '@/utils/scan-deletes';
 import { dismissScanNotifications } from '@/utils/scan-notifications';
 
-// Keeps every draft's background scan moving: photos without an accepted scan
-// are uploaded, scans the server is still reading are checked, and finished
-// results are saved into their draft before the server copy is deleted.
-// One pass runs at a time; a request made meanwhile runs one more pass after it.
+// Keeps every draft's background scan moving, in two lanes that never wait on each other.
+// The store lane asks about scans the server already has: it deletes the ones this phone
+// is done with, checks the ones still being read and saves finished results into their
+// draft. Each of its requests is short. The upload lane sends the photos the server does
+// not have yet, one at a time, and a single photo can take minutes on a slow uplink.
+// So a receipt that is ready is picked up while a photo goes up, or keeps being refused.
+// A lane runs one pass at a time; a pass asked for meanwhile runs once after it.
 
 const firstPoll = 2000;
 const lastPoll = 10_000;
 const inboxDebounce = 300;
 
 type ScanDraft = ReceiptDraft & { scan: DraftScan };
-type PassKind = 'full' | 'uploads';
+// A full pass of the store lane sends the queued deletes and checks every scan being
+// read. A deletes pass only sends the deletes.
+type StorePass = 'full' | 'deletes';
 // sent: the draft now reflects the server's answer (queued, or already finished).
 // gone: the draft was removed, or its scan replaced by a retake or a retry, meanwhile.
 export type UploadOutcome = 'sent' | 'busy' | 'error' | 'gone';
 
-let pending: PassKind | null = null;
-let draining: Promise<void> | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 // When the timer fires, while it is set.
 let timerDue = 0;
 let pollDelay = firstPoll;
+// Until when the server asked to wait: for every request, and for uploads alone, which
+// is never the earlier of the two.
 let blockedUntil = 0;
+let uploadsBlockedUntil = 0;
 let offline = false;
 let foreground = AppState.currentState !== 'background';
 let ownWrites = 0;
@@ -51,8 +57,51 @@ let waitVersion = 0;
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const blocked = () => Date.now() < blockedUntil;
+const uploadsBlocked = () => Date.now() < uploadsBlockedUntil;
 // Verification builds keep a simulated offline photo in the inbox until it is opened.
 const holdsOfflinePhotos = () => Constants.expoConfig?.extra?.verifyOfflineImport === true;
+
+// A lane runs one pass at a time. A pass asked for while one runs is run once after it,
+// as wide as the widest asked for, and everyone who asked gets the same promise, which
+// ends when the lane has nothing left to do.
+function lane<Kind>(
+  pass: (kind: Kind) => Promise<void>,
+  wider: (asked: Kind, kind: Kind) => Kind = (asked) => asked,
+) {
+  let asked: { kind: Kind } | null = null;
+  let idle: Promise<void> | null = null;
+  async function drain() {
+    // Starts after the step that asked for it: what is asked for in one step shares a
+    // pass, and the lane already counts as busy when its first pass begins.
+    await Promise.resolve();
+    while (asked) {
+      const { kind } = asked;
+      asked = null;
+      try {
+        await pass(kind);
+      } catch (error) {
+        console.warn('[scan-sync]', error);
+      }
+    }
+    idle = null;
+    schedule();
+  }
+  return {
+    busy: () => idle !== null,
+    ask(kind: Kind) {
+      asked = { kind: asked ? wider(asked.kind, kind) : kind };
+      idle ??= drain();
+      return idle;
+    },
+    // Forgets a pass that was asked for and has not started.
+    drop() {
+      asked = null;
+    },
+  };
+}
+
+const store = lane<StorePass>(storePass, (asked, kind) => (asked === 'full' ? asked : kind));
+const sender = lane<void>(sendPhotos);
 
 function waitsChanged() {
   waitVersion++;
@@ -73,7 +122,12 @@ export const uploadWaitsVersion = () => waitVersion;
 // failed or was refused and is tried again after a backoff or Retry-After, the phone
 // is offline, or this build has no backend to send it to.
 export function uploadWaiting(scanId: string | undefined) {
-  return !apiBaseUrl || offline || blocked() || (scanId !== undefined && failedUploads.has(scanId));
+  return (
+    !apiBaseUrl ||
+    offline ||
+    uploadsBlocked() ||
+    (scanId !== undefined && failedUploads.has(scanId))
+  );
 }
 
 function clearTimer() {
@@ -135,8 +189,14 @@ function markUnreadable(draftId: string, scanId: string) {
   if (draft) write({ ...draft, scan: { ...draft.scan, status: 'unreadable' } });
 }
 
-function block(ms: number) {
-  blockedUntil = Math.max(blockedUntil, Date.now() + ms);
+// Honours a Retry-After. A status check or a delete told to wait means the scan store is
+// down, so every request waits. An upload told to wait holds back the uploads alone: a
+// photo host that is down refuses each new photo for as long as that lasts, while the
+// scans the server already has can still be checked and deleted.
+function block(ms: number, what: 'everything' | 'uploads') {
+  const until = Date.now() + ms;
+  uploadsBlockedUntil = Math.max(uploadsBlockedUntil, until);
+  if (what === 'everything') blockedUntil = Math.max(blockedUntil, until);
   waitsChanged();
 }
 
@@ -157,7 +217,7 @@ async function sendPhoto(
   scanId: string,
   replaced: boolean,
 ): Promise<UploadOutcome> {
-  if (blocked()) return 'busy';
+  if (uploadsBlocked()) return 'busy';
   const draft = current(draftId, scanId);
   if (!draft) return overtaken(draftId);
   if (draft.scan.status !== 'uploading') return 'sent';
@@ -167,9 +227,11 @@ async function sendPhoto(
       if (failedUploads.delete(scanId)) waitsChanged();
       if (!apply(draftId, scanId, response.scan)) return overtaken(draftId);
       pollDelay = firstPoll;
+      // Uploaded before and read since: its result is saved, so the server copy can go.
+      if ('receipt' in response.scan) void store.ask('deletes');
       return 'sent';
     case 'busy':
-      block(response.retryAfterMs);
+      block(response.retryAfterMs, 'uploads');
       return 'busy';
     case 'too-large':
       // No upload of this photo can succeed. A retake is the way forward.
@@ -181,7 +243,10 @@ async function sendPhoto(
       // under this ID. Try once more under a fresh scan ID.
       if (replaced) break;
       const next = replace(draftId, scanId, response.kind === 'conflict');
-      return next ? upload(draftId, next.scan.id, true) : overtaken(draftId);
+      if (!next) return overtaken(draftId);
+      // The scan that holds another photo under the old ID is the store lane's to delete.
+      if (response.kind === 'conflict') void store.ask('deletes');
+      return upload(draftId, next.scan.id, true);
     }
     case 'missing':
     case 'error':
@@ -233,16 +298,15 @@ async function check(draft: ScanDraft) {
       apply(draft.id, draft.scan.id, response.scan);
       return;
     case 'missing':
-    case 'deleted': {
+    case 'deleted':
       // Expired after 7 days, or deleted by the phone a backup came from, on the
       // backend's own word: a 404 from anything else is an error, and keeps the scan.
       // A 410 for a scan that is no longer this draft's current one changes nothing.
-      const next = replace(draft.id, draft.scan.id, false);
-      if (next) await upload(next.id, next.scan.id, true);
+      // The photo goes up again in the upload lane, which this check does not wait for.
+      if (replace(draft.id, draft.scan.id, false)) void sender.ask();
       return;
-    }
     case 'busy':
-      block(response.retryAfterMs);
+      block(response.retryAfterMs, 'everything');
       return;
     case 'conflict':
     case 'too-large':
@@ -256,7 +320,7 @@ async function flushDeletes() {
   for (const scanId of pendingScanDeletes()) {
     if (offline || blocked()) return false;
     const response = await deleteScan(scanId);
-    if (response.kind === 'busy') block(response.retryAfterMs);
+    if (response.kind === 'busy') block(response.retryAfterMs, 'everything');
     if (response.kind !== 'done') return false;
     settleScanDelete(scanId);
   }
@@ -267,58 +331,58 @@ function uploadDue(scanId: string) {
   return (failedUploads.get(scanId)?.retryAt ?? 0) <= Date.now();
 }
 
-async function runPass(kind: PassKind) {
+const beingRead = (draft: ReceiptDraft): draft is ScanDraft =>
+  !draft.receipt && (draft.scan?.status === 'queued' || draft.scan?.status === 'processing');
+
+// The store lane's pass. A status check here never waits for a photo to go up.
+async function storePass(kind: StorePass) {
   if (!apiBaseUrl || offline || blocked()) return;
+  // The scans being read as the pass starts. One accepted during it is checked a poll later.
+  const reading = kind === 'full' ? listDrafts().filter(beingRead) : [];
   const deleting = await flushDeletes();
-  for (const draft of listDrafts()) {
+  for (const draft of reading) {
     if (offline || blocked()) return;
+    await check(draft);
+  }
+  // Results saved in this pass free their scans; a failed delete waits for the next sync.
+  if (deleting && reading.length) await flushDeletes();
+}
+
+// The upload lane's pass: every photo the server does not have yet, newest first and one
+// at a time. An upload cannot resume, and photos sharing a slow uplink would each run
+// into their time limit.
+async function sendPhotos() {
+  for (const draft of listDrafts()) {
+    if (!apiBaseUrl || offline || uploadsBlocked()) return;
     if (draft.receipt) continue;
     if (!draft.scan) {
       if (!holdsOfflinePhotos()) await uploadScan(draft.id);
-    } else if (draft.scan.status === 'uploading') {
-      if (uploadDue(draft.scan.id)) await upload(draft.id, draft.scan.id);
-    } else if (
-      kind === 'full' &&
-      (draft.scan.status === 'queued' || draft.scan.status === 'processing')
-    ) {
-      await check(draft as ScanDraft);
+    } else if (draft.scan.status === 'uploading' && uploadDue(draft.scan.id)) {
+      await upload(draft.id, draft.scan.id);
     }
   }
-  // Results saved in this pass free their scans; a failed delete waits for the next sync.
-  if (deleting) await flushDeletes();
 }
 
-async function drain() {
-  while (pending) {
-    const kind = pending;
-    pending = null;
-    try {
-      await runPass(kind);
-    } catch (error) {
-      console.warn('[scan-sync]', error);
-    }
-  }
-  draining = null;
-  schedule();
+// A pass of each lane, which is all the loop does. The promise ends when the store lane
+// is done: every scan being read has been checked, and no photo has been waited for.
+function sync() {
+  // This does all the timer would, and the next pass is timed from its end, so a timer
+  // left to fire before it starts would only slow the polling down.
+  clearTimer();
+  const checked = store.ask('full');
+  void sender.ask();
+  return checked;
 }
 
-function request(kind: PassKind) {
-  // A full pass does all the timer would, and the next one is timed from its end,
-  // so a timer left to fire before it starts would only slow the polling down.
-  // An uploads pass leaves the timer alone, so inbox changes never put off a check.
-  if (kind === 'full') clearTimer();
-  pending = kind === 'full' || pending === 'full' ? 'full' : 'uploads';
-  draining ??= drain();
-  return draining;
-}
-
-// The next timed pass: soon while the server is reading a receipt, backing off
-// from 2 to 10 seconds, and never before a Retry-After the server asked for.
-// A timer already set stays unless the next pass is due sooner or it would fire
-// during a Retry-After, so a pass that checks no scans never puts off one that does.
+// The next timed sync: soon while the server is reading a receipt, backing off from 2 to
+// 10 seconds, and for a photo still to send, once its backoff is over. Never before a
+// Retry-After the server asked for, which holds back only the photos when it answered
+// an upload, and those go up again the moment it is over.
+// A timer already set stays unless the next sync is due sooner or it would fire while
+// all it is for has to wait, so a pass that checks no scans never puts off one that does.
 function schedule() {
-  // The pass running now schedules the next one when it ends.
-  if (draining) return;
+  // The store lane's pass schedules the next sync when it ends.
+  if (store.busy()) return;
   if (!foreground || offline || !apiBaseUrl) {
     clearTimer();
     return;
@@ -331,37 +395,49 @@ function schedule() {
     return;
   }
   const now = Date.now();
-  let next = Infinity;
-  for (const { receipt, scan } of drafts) {
+  // When a photo with no backoff to wait for is sent.
+  const nextSend = uploadsBlockedUntil > now ? uploadsBlockedUntil : now + pollDelay;
+  let checks = Infinity;
+  let sends = Infinity;
+  for (const draft of drafts) {
+    const { receipt, scan } = draft;
     if (receipt) continue;
-    if (scan?.status === 'queued' || scan?.status === 'processing') {
-      next = Math.min(next, now + pollDelay);
+    if (beingRead(draft)) {
+      checks = Math.max(now + pollDelay, blockedUntil);
     } else if (scan?.status === 'uploading') {
-      next = Math.min(next, Math.max(failedUploads.get(scan.id)?.retryAt ?? 0, now + pollDelay));
+      // A photo going up needs no timer: whoever sends it schedules again when it ends.
+      if (uploads.has(scan.id)) continue;
+      sends = Math.min(sends, Math.max(failedUploads.get(scan.id)?.retryAt ?? 0, nextSend));
     } else if (!scan && !holdsOfflinePhotos()) {
-      next = Math.min(next, now + pollDelay);
+      sends = Math.min(sends, nextSend);
     }
   }
-  if (next === Infinity) {
+  // So does the upload lane, for every photo it has yet to reach.
+  if (sender.busy()) sends = Infinity;
+  const due = Math.min(checks, sends);
+  if (due === Infinity) {
     clearTimer();
     return;
   }
-  const due = Math.max(next, blockedUntil);
-  if (timer && timerDue <= due && timerDue >= blockedUntil) return;
+  // The earliest the timer is of any use: a check waits for the scan store, a photo for
+  // as long or longer.
+  const useful = checks === Infinity ? uploadsBlockedUntil : blockedUntil;
+  if (timer && timerDue <= due && timerDue >= useful) return;
   clearTimer();
   timerDue = due;
   timer = setTimeout(() => {
     timer = null;
     pollDelay = Math.min(pollDelay * 1.5, lastPoll);
-    void request('full');
+    void sync();
   }, due - now);
 }
 
 // Checks every scan now and polls from 2 seconds again. Used when someone is
-// waiting on a result, and when a scan-result push arrives.
+// waiting on a result, and when a scan-result push arrives. The promise ends once the
+// scans are checked; photos still to send go up meanwhile and are not waited for.
 export function syncScans() {
   pollDelay = firstPoll;
-  return request('full');
+  return sync();
 }
 
 function resume() {
@@ -401,7 +477,10 @@ export function startScanSync() {
     if (debounce) clearTimeout(debounce);
     debounce = setTimeout(() => {
       debounce = null;
-      void request('uploads');
+      // Scans left behind are deleted and new photos sent. Neither checks a scan, and
+      // the timer is left alone, so inbox changes never put off a check.
+      void store.ask('deletes');
+      void sender.ask();
     }, inboxDebounce);
   });
   const appState = AppState.addEventListener('change', (state) => {
@@ -428,9 +507,11 @@ export function startScanSync() {
   return () => {
     if (debounce) clearTimeout(debounce);
     clearTimer();
-    pending = null;
+    store.drop();
+    sender.drop();
     pollDelay = firstPoll;
     blockedUntil = 0;
+    uploadsBlockedUntil = 0;
     offline = false;
     failedUploads.clear();
     waitsChanged();

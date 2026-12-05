@@ -69,6 +69,8 @@ const server = {
   log: [] as string[],
   scripted: [] as { route: Route; answer: Answer | Promise<Answer> }[],
   times: [] as number[],
+  // The photo host is down: a new photo is refused, and scans can still be asked about.
+  hostDown: false,
 };
 // The backend's refusals, in its own words. Every one of them carries a `detail`.
 const unknown: Answer = { status: 404, body: { detail: 'No scan has this ID, or it expired.' } };
@@ -76,6 +78,11 @@ const gone: Answer = { status: 410, body: { detail: 'This scan was deleted.' } }
 const conflict: Answer = {
   status: 409,
   body: { detail: 'A different photo was uploaded under this scan ID.' },
+};
+const hostRefusal: Answer = {
+  status: 503,
+  headers: { 'Retry-After': '30' },
+  body: { detail: 'The photo cannot be stored right now.' },
 };
 // What answers 404 for the backend's URL when the backend is not the one answering.
 const strangers = {
@@ -105,6 +112,7 @@ function answerRoute(route: Route, id: string, photo: string, capturedAt: string
   if (server.deleted.has(id)) return gone;
   if (route === 'GET') return scan ? { status: 200, body: scanOut(id, scan) } : unknown;
   if (scan) return scan.photo === photo ? { status: 200, body: scanOut(id, scan) } : conflict;
+  if (server.hostDown) return hostRefusal;
   const created = { status: 'queued', capturedAt, photo };
   server.scans.set(id, created);
   return { status: 202, body: scanOut(id, created) };
@@ -141,6 +149,7 @@ beforeEach(() => {
   server.log.length = 0;
   server.scripted.length = 0;
   server.times.length = 0;
+  server.hostDown = false;
   AppState.currentState = 'active';
   jest.spyOn(AppState, 'addEventListener').mockImplementation((_, listener) => {
     appStateListener = listener;
@@ -381,8 +390,9 @@ test('an answer that stalls after its headers is given up on, and the loop carri
   await jest.advanceTimersByTimeAsync(2000);
   expect(requests()).toEqual([`PUT ${scanId}`, `GET ${scanId}`]);
 
-  // Everything that asks for a sync meanwhile joins the pass waiting on that answer:
-  // someone waiting on the result, a return to the app, a reconnect, a new photo.
+  // Everything that asks for a check meanwhile joins the pass waiting on that answer:
+  // someone waiting on the result, a return to the app, a reconnect. A new photo goes
+  // up all the same, since no photo waits for a check.
   let synced = false;
   void syncScans().then(() => (synced = true));
   appStateListener('background');
@@ -392,13 +402,13 @@ test('an answer that stalls after its headers is given up on, and the loop carri
   const added = await createPhotoDraft(samplePhoto().uri);
   await jest.advanceTimersByTimeAsync(14_999);
   expect(synced).toBe(false);
-  expect(requests()).toHaveLength(2);
+  expect(requests().slice(2)).toEqual([`PUT ${added.scan!.id}`]);
 
   // The wait ends with the request's time limit, and the next pass does all of it.
   await jest.advanceTimersByTimeAsync(1);
   expect(synced).toBe(true);
-  expect(requests().slice(2)).toEqual([
-    `PUT ${added.scan!.id}`,
+  expect(requests().slice(3)).toEqual([
+    `GET ${added.scan!.id}`,
     `GET ${scanId}`,
     `DELETE ${scanId}`,
   ]);
@@ -446,12 +456,13 @@ test('a retake during an upload ignores the old photo’s answer', async () => {
   expect(dismissScanNotifications).toHaveBeenCalledWith([oldScan]);
 });
 
-test('Retry-After pauses every request until the server is ready again', async () => {
+test('an upload told to wait holds every photo back until its Retry-After', async () => {
   const first = await createPhotoDraft(samplePhoto().uri);
   script('PUT', { status: 503, headers: { 'Retry-After': '30' } });
   await startWith();
   expect(requests()).toEqual([`PUT ${first.scan!.id}`]);
 
+  // No other photo is sent meanwhile, by the loop or for a screen.
   const second = await createPhotoDraft(samplePhoto().uri);
   await syncScans();
   expect(await uploadScan(second.id, 3)).toBe('busy');
@@ -461,15 +472,29 @@ test('Retry-After pauses every request until the server is ready again', async (
   expect(requests('PUT').sort()).toEqual(
     [`PUT ${first.scan!.id}`, `PUT ${first.scan!.id}`, `PUT ${second.scan!.id}`].sort(),
   );
+});
 
-  // A check answered 429 waits the same way.
+test('a status check told to wait pauses every request until its Retry-After', async () => {
+  const reading = await createPhotoDraft(samplePhoto().uri);
+  const discarded = await createPhotoDraft(samplePhoto().uri);
+  await startWith();
   script('GET', { status: 429, headers: { 'Retry-After': '20' } });
   await jest.advanceTimersByTimeAsync(2000);
-  const after = requests().length;
+  // The scan store is not answering, so the other scan is not asked about either.
+  expect(requests('GET')).toHaveLength(1);
+  const before = requests().length;
+
+  // Nor is a new photo sent, or a discarded receipt's scan deleted, until the wait is over.
+  removeDraft(discarded.id);
+  const added = await createPhotoDraft(samplePhoto().uri);
+  expect(await uploadScan(added.id, 3)).toBe('busy');
+  await syncScans();
   await jest.advanceTimersByTimeAsync(19_999);
-  expect(requests()).toHaveLength(after);
+  expect(requests()).toHaveLength(before);
   await jest.advanceTimersByTimeAsync(1);
-  expect(requests().length).toBeGreaterThan(after);
+  expect(requests().slice(before).sort()).toEqual(
+    [`DELETE ${discarded.scan!.id}`, `GET ${reading.scan!.id}`, `PUT ${added.scan!.id}`].sort(),
+  );
 });
 
 // The backend answers a delete 204 whatever it knew of the scan, so a 404 is someone else's.
@@ -520,6 +545,9 @@ test('a request made during a pass runs one more pass after it, not two at once'
   await startWith();
   const release = hold('GET');
   const first = syncScans();
+  await settle();
+  expect(requests('GET')).toHaveLength(1);
+  // Asked for again, twice, while that check is unanswered.
   const second = syncScans();
   const third = syncScans();
   expect(second).toBe(first);
@@ -630,6 +658,20 @@ test('a photo waits to be uploaded after a failure, a Retry-After or while offli
   expect(listener).not.toHaveBeenCalled();
 });
 
+test('a photo discarded while another goes up is never sent', async () => {
+  const older = await createPhotoDraft(samplePhoto().uri);
+  await jest.advanceTimersByTimeAsync(1);
+  const newer = await createPhotoDraft(samplePhoto().uri);
+  const release = hold('PUT');
+  await startWith();
+  expect(requests()).toEqual([`PUT ${newer.scan!.id}`]);
+  // The older photo is next in line when its receipt is discarded.
+  removeDraft(older.id);
+  release({ status: 500 });
+  await jest.advanceTimersByTimeAsync(300);
+  expect(requests().slice(1)).toEqual([`DELETE ${older.scan!.id}`]);
+});
+
 test('an explicit upload retries network failures and shares an upload already running', async () => {
   const draft = await createPhotoDraft(samplePhoto().uri);
   stop = startScanSync();
@@ -703,7 +745,7 @@ test('edits to one receipt and new photos never put off the next check of anothe
   );
 });
 
-test('a sync asked for while a photo goes up polls from 2 seconds again after its check', async () => {
+test('a sync asked for while a photo goes up checks at once and polls from 2 seconds again', async () => {
   const waiting = await createPhotoDraft(samplePhoto().uri);
   await startWith();
   finish(waiting.scan!.id, 'processing');
@@ -714,18 +756,152 @@ test('a sync asked for while a photo goes up polls from 2 seconds again after it
   const added = await createPhotoDraft(samplePhoto().uri);
   await jest.advanceTimersByTimeAsync(300);
   expect(requests().at(-1)).toBe(`PUT ${added.scan!.id}`);
-  // A result push arrives while that photo is still going up, past the old check's time.
-  const synced = syncScans();
-  await jest.advanceTimersByTimeAsync(4500);
-  expect(requests('GET')).toHaveLength(2);
-  release({ status: 500 });
-  await synced;
+  // A result push arrives while that photo is still going up.
+  await syncScans();
   expect(requests('GET')).toHaveLength(3);
   await jest.advanceTimersByTimeAsync(1999);
   expect(requests('GET')).toHaveLength(3);
   await jest.advanceTimersByTimeAsync(1);
   expect(requests('GET')).toEqual(Array<string>(4).fill(`GET ${waiting.scan!.id}`));
+  release({ status: 500 });
+  await settle();
 });
+
+test('a sync asked for during a slow delete polls from 2 seconds again after its check', async () => {
+  const waiting = await createPhotoDraft(samplePhoto().uri);
+  const discarded = await createPhotoDraft(samplePhoto().uri);
+  await startWith();
+  finish(waiting.scan!.id, 'processing');
+  finish(discarded.scan!.id, 'failed');
+  const checks = () => requests('GET').filter((entry) => entry === `GET ${waiting.scan!.id}`);
+  // Checked at 2 and 5 seconds, so the next check is due at 9.5 seconds.
+  await jest.advanceTimersByTimeAsync(5000);
+  expect(checks()).toHaveLength(2);
+  const release = hold('DELETE');
+  removeDraft(discarded.id);
+  await jest.advanceTimersByTimeAsync(300);
+  expect(requests().at(-1)).toBe(`DELETE ${discarded.scan!.id}`);
+  // An edit asks for one more pass of deletes, and then a result push arrives, all while
+  // that delete is still unanswered and past the old check's time.
+  saveDraft(readDraft(waiting.id)!);
+  await jest.advanceTimersByTimeAsync(300);
+  const synced = syncScans();
+  await jest.advanceTimersByTimeAsync(4200);
+  expect(checks()).toHaveLength(2);
+  release({ status: 204 });
+  await synced;
+  expect(checks()).toHaveLength(3);
+  await jest.advanceTimersByTimeAsync(1999);
+  expect(checks()).toHaveLength(3);
+  await jest.advanceTimersByTimeAsync(1);
+  expect(checks()).toHaveLength(4);
+});
+
+test('a photo that keeps being refused never holds back another receipt’s result', async () => {
+  const older = await createPhotoDraft(samplePhoto().uri);
+  await startWith();
+  finish(older.scan!.id, 'processing');
+  // Drafts are visited newest first, and two made in the same millisecond have no order.
+  await jest.advanceTimersByTimeAsync(500);
+  server.hostDown = true;
+  const newer = await createPhotoDraft(samplePhoto().uri);
+  expect(await uploadScan(newer.id, 3)).toBe('busy');
+
+  // The scan being read is still checked at its own pace.
+  await jest.advanceTimersByTimeAsync(1500);
+  expect(requests('GET')).toEqual([`GET ${older.scan!.id}`]);
+  expect(readDraft(older.id)?.scan?.status).toBe('processing');
+
+  // It is read, and its push arrives.
+  finish(older.scan!.id, 'ready');
+  await syncScans();
+  expect(readDraft(older.id)?.receipt?.en_shop_name).toBe('Market');
+  expect(requests('DELETE')).toEqual([`DELETE ${older.scan!.id}`]);
+
+  // The refused photo goes up again only when each Retry-After is over.
+  await jest.advanceTimersByTimeAsync(5 * 60_000);
+  const sent = server.times.filter((_, index) => server.log[index] === `PUT ${newer.scan!.id}`);
+  expect(sent.length).toBeGreaterThan(5);
+  expect(new Set(sent.slice(1).map((time, index) => time - sent[index]))).toEqual(
+    new Set([30_000]),
+  );
+  server.hostDown = false;
+  await jest.advanceTimersByTimeAsync(30_000);
+  expect(readDraft(newer.id)?.scan?.status).toBe('queued');
+});
+
+test.each(['a screen', 'the loop'])(
+  'a photo %s is still sending never holds back another receipt’s result',
+  async (sender) => {
+    const older = await createPhotoDraft(samplePhoto().uri);
+    await startWith();
+    finish(older.scan!.id, 'processing');
+    await jest.advanceTimersByTimeAsync(500);
+    const release = hold('PUT');
+    const newer = await createPhotoDraft(samplePhoto().uri);
+    const sent = sender === 'a screen' ? uploadScan(newer.id, 3) : undefined;
+    await jest.advanceTimersByTimeAsync(300);
+    expect(requests().at(-1)).toBe(`PUT ${newer.scan!.id}`);
+
+    // The scan being read is still checked at its own pace.
+    await jest.advanceTimersByTimeAsync(1200);
+    expect(requests('GET')).toEqual([`GET ${older.scan!.id}`]);
+    expect(readDraft(older.id)?.scan?.status).toBe('processing');
+
+    // It is read, and its push arrives: whoever waits on the sync has the result at once.
+    finish(older.scan!.id, 'ready');
+    let synced = false;
+    void syncScans().then(() => (synced = true));
+    await settle();
+    expect(synced).toBe(true);
+    expect(readDraft(older.id)?.receipt?.en_shop_name).toBe('Market');
+    expect(requests().slice(-2)).toEqual([`GET ${older.scan!.id}`, `DELETE ${older.scan!.id}`]);
+    expect(requests('PUT')).toHaveLength(2);
+
+    const accepted = {
+      status: 'queued',
+      capturedAt: newer.scan!.capturedAt,
+      photo: draftPhotoUri(newer),
+    };
+    server.scans.set(newer.scan!.id, accepted);
+    release({ status: 202, body: scanOut(newer.scan!.id, accepted) });
+    await settle();
+    if (sent) expect(await sent).toBe('sent');
+    expect(readDraft(newer.id)?.scan?.status).toBe('queued');
+  },
+);
+
+test('photos go up one at a time, newest first', async () => {
+  const older = await createPhotoDraft(samplePhoto().uri);
+  await jest.advanceTimersByTimeAsync(1);
+  const newer = await createPhotoDraft(samplePhoto().uri);
+  const release = hold('PUT');
+  await startWith();
+  await jest.advanceTimersByTimeAsync(30_000);
+  expect(requests()).toEqual([`PUT ${newer.scan!.id}`]);
+  release({ status: 500 });
+  await settle();
+  expect(requests()).toEqual([`PUT ${newer.scan!.id}`, `PUT ${older.scan!.id}`]);
+  expect(readDraft(older.id)?.scan?.status).toBe('queued');
+});
+
+test.each(['the loop', 'a screen'])(
+  'a photo already read when %s sends it again is saved from that answer, and its scan deleted',
+  async (sender) => {
+    await startWith();
+    const draft = await createPhotoDraft(samplePhoto().uri);
+    const scanId = draft.scan!.id;
+    // Its first upload was accepted, with an answer that never reached the phone.
+    const { capturedAt } = draft.scan!;
+    server.scans.set(scanId, { status: 'ready', capturedAt, photo: draftPhotoUri(draft) });
+    if (sender === 'a screen') expect(await uploadScan(draft.id, 3)).toBe('sent');
+    else await jest.advanceTimersByTimeAsync(300);
+    await settle();
+    expect(readDraft(draft.id)?.receipt?.en_shop_name).toBe('Market');
+    expect(requests()).toEqual([`PUT ${scanId}`, `DELETE ${scanId}`]);
+    expect(pendingScanDeletes()).toEqual([]);
+  },
+);
 
 test('polling stops in the background and resumes in the foreground', async () => {
   const draft = await createPhotoDraft(samplePhoto().uri);
