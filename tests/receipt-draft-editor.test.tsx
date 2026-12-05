@@ -104,10 +104,7 @@ test('edits, payer and quantity splits reopen from disk and only a confirmed syn
       return Promise.resolve(response(members));
     submitAttempts++;
     if (submitAttempts === 2) return Promise.reject(new TypeError('Network request failed'));
-    return Promise.resolve({
-      ok: submitAttempts === 3,
-      status: submitAttempts === 3 ? 204 : 422,
-    } as Response);
+    return Promise.resolve(new Response(null, { status: submitAttempts === 3 ? 204 : 422 }));
   });
   const user = userEvent.setup();
   const first = await render(<ReceiptDetailsScreen />);
@@ -201,6 +198,73 @@ test('edits, payer and quantity splits reopen from disk and only a confirmed syn
   expect(dismissScanNotifications).toHaveBeenLastCalledWith([draft.scan?.id]);
 });
 
+// fetch resolves when the headers arrive. This answer's body never does.
+const stalled = () =>
+  Promise.resolve({ ok: true, status: 200, json: () => new Promise(() => {}) } as Response);
+
+test.each([
+  ['the group list', 'groups/', 'Couldn’t load groups. Retry'],
+  ['a group’s members', 'users/', 'Couldn’t refresh group members. Retry'],
+])('%s that never arrives is given up on and can be asked for again', async (_, path, message) => {
+  const draft = { ...(await createPhotoDraft(samplePhoto().uri)), receipt };
+  saveDraft(draft);
+  jest.mocked(useLocalSearchParams).mockReturnValue({ draftId: draft.id });
+  jest.spyOn(globalThis, 'fetch').mockImplementation((url) => {
+    if (typeof url !== 'string') throw new Error('Expected a URL');
+    if (url.includes(path)) return stalled();
+    return Promise.resolve(response(url.includes('groups/') ? groups : members));
+  });
+  await render(<ReceiptDetailsScreen />);
+  // Three tries of 15 seconds each, a second and then two apart.
+  await act(() => jest.advanceTimersByTimeAsync(3 * 15_000 + 3000));
+  expect(screen.getByText(message)).toBeOnTheScreen();
+});
+
+test('a sync that gets no answer says it could not be confirmed and keeps the draft', async () => {
+  const draft = {
+    ...(await createPhotoDraft(samplePhoto().uri)),
+    receipt,
+    edits: {
+      costs: { 8: '100', 12: '200' },
+      tax: '10',
+      date: receipt.receipt_date.toISOString(),
+      group: groups[1],
+      members,
+      payer: 'ren',
+      assignments: { 8: 'aya', 12: 'ren' },
+    },
+  };
+  saveDraft(draft);
+  jest.mocked(useLocalSearchParams).mockReturnValue({ draftId: draft.id });
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation((url) => {
+    if (typeof url !== 'string') throw new Error('Expected a URL');
+    if (url.includes('groups/')) return Promise.resolve(response(groups));
+    if (url.includes('users/')) return Promise.resolve(response(members));
+    // The transaction is sent, and nothing ever comes back.
+    return new Promise<Response>(() => {});
+  });
+  const user = userEvent.setup();
+  await render(<ReceiptDetailsScreen />);
+  await waitFor(() => expect(screen.getByTestId('sync-transaction')).toBeEnabled());
+  await user.press(screen.getByTestId('sync-transaction'));
+  // The backend may make four calls of up to 30 seconds to Settle Up before it answers.
+  await act(() => jest.advanceTimersByTimeAsync(120_000));
+  expect(alert).not.toHaveBeenCalled();
+  await act(() => jest.advanceTimersByTimeAsync(11_000));
+  expect(alert).toHaveBeenCalledWith(
+    'Couldn’t confirm sync',
+    expect.stringContaining('Check your Settle Up group'),
+  );
+  // Sent once: the transaction may have been created.
+  const sent = fetch.mock.calls.filter(
+    ([url]) => typeof url === 'string' && url.includes('transactions/'),
+  );
+  expect(sent).toHaveLength(1);
+  expect(readDraft(draft.id)?.edits).toEqual(draft.edits);
+  expect(screen.getByTestId('sync-transaction')).toBeEnabled();
+});
+
 test('a missing saved group keeps its edits until the user selects another available group', async () => {
   const draft = {
     ...(await createPhotoDraft(samplePhoto().uri)),
@@ -220,7 +284,7 @@ test('a missing saved group keeps its edits until the user selects another avail
   jest
     .spyOn(globalThis, 'fetch')
     .mockResolvedValueOnce(response([groups[0]]))
-    .mockResolvedValueOnce({ ok: false, status: 404 } as Response)
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
     .mockResolvedValueOnce(response(members));
   const user = userEvent.setup();
   await render(<ReceiptDetailsScreen />);

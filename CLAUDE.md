@@ -50,6 +50,7 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
 - `receipt-details.tsx` is the large screen (~1700 lines).
   It opens a saved draft (`draftId`), or inline mock data when `useMockData=true`.
   It fetches groups, then the selected group's users, lets the user edit costs, tax and date, and POSTs `/api/v1/settle-up/transactions/`.
+  All three go through `apiRequest`, so none waits without end: a list is given up on after 15 seconds and asked for again, and the transaction after 130, which reports it as unconfirmed like a lost answer (the backend may make four calls of up to 30 seconds to Settle Up before it answers).
   It has its own `retryApiCall` helper.
 
 ### Background scans

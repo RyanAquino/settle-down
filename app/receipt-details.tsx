@@ -1,5 +1,5 @@
 import Constants from 'expo-constants';
-import { apiBaseUrl as configuredApiBaseUrl, apiHeaders } from '@/utils/api';
+import { apiBaseUrl as configuredApiBaseUrl, apiHeaders, apiRequest } from '@/utils/api';
 import {
   View,
   Text,
@@ -63,6 +63,16 @@ import { useActiveReceiptDraft } from '@/utils/use-active-receipt-draft';
 import { retryApiCall } from '@/utils/retry';
 import { previewReceipt, reconcileReceipt } from '@/utils/receipt-preview';
 import { recalculateReceipt } from '@/utils/receipt-recalculation';
+
+// The backend reads Settle Up to answer these, and gives each call it makes there up
+// to 30 seconds (its UPSTREAM_HTTP_TIMEOUT). A list that takes longer than this is
+// asked for again, and finds what the backend has cached of it meanwhile.
+const listTimeout = 15_000;
+// A transaction is sent once, since nothing stops a second one from being created.
+// Before it answers, the backend may sign in, read the group and its members and
+// write the transaction: four calls to Settle Up, so only a longer wait than those
+// says that no answer is coming.
+const transactionTimeout = 130_000;
 
 function sampleReceipt(): ReceiptData {
   return {
@@ -293,13 +303,15 @@ function ReceiptEditor({
       setIsLoadingUsers(true);
       setRosterVerified(false);
       try {
-        const response = await retryApiCall(() =>
-          fetch(`${apiBaseUrl}/api/v1/settle-up/users/?group_id=${encodeURIComponent(groupId)}`, {
-            headers: apiHeaders(),
-          }),
+        const answer = await retryApiCall(() =>
+          apiRequest(
+            `${apiBaseUrl}/api/v1/settle-up/users/?group_id=${encodeURIComponent(groupId)}`,
+            { headers: apiHeaders() },
+            listTimeout,
+          ),
         );
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const { items: members } = usersSchema.parse(await response.json());
+        if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
+        const { items: members } = usersSchema.parse(answer.body);
         if (request !== requests.current.members || latest.current.group?.id !== groupId) return;
         const ids = new Set(members.map((user) => user.id));
         const assignments = Object.fromEntries(
@@ -332,11 +344,15 @@ function ReceiptEditor({
       setGroupsError(null);
       setGroupsFetchAttempts((p) => (isAutoRetry ? p + 1 : 1));
       try {
-        const response = await retryApiCall(() =>
-          fetch(`${apiBaseUrl}/api/v1/settle-up/groups/`, { headers: apiHeaders() }),
+        const answer = await retryApiCall(() =>
+          apiRequest(
+            `${apiBaseUrl}/api/v1/settle-up/groups/`,
+            { headers: apiHeaders() },
+            listTimeout,
+          ),
         );
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const { items } = groupsSchema.parse(await response.json());
+        if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
+        const { items } = groupsSchema.parse(answer.body);
         if (request !== requests.current.groups) return;
         setGroups(items);
         setGroupsFetchAttempts(0);
@@ -506,15 +522,19 @@ function ReceiptEditor({
       };
 
       // The create endpoint has no idempotency key. A lost response may still have
-      // created the transaction, so only send once per explicit submission.
-      const response = await fetch(`${apiBaseUrl}/api/v1/settle-up/transactions/`, {
-        method: 'POST',
-        headers: apiHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify(payload),
-      });
-      if (response.status >= 500 || response.status === 408)
-        throw new Error('Unconfirmed submission');
-      if (!response.ok) {
+      // created the transaction, so only send once per explicit submission. One that
+      // gets no answer in time is as unconfirmed as one whose answer was lost.
+      const answer = await apiRequest(
+        `${apiBaseUrl}/api/v1/settle-up/transactions/`,
+        {
+          method: 'POST',
+          headers: apiHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(payload),
+        },
+        transactionTimeout,
+      );
+      if (answer.status >= 500 || answer.status === 408) throw new Error('Unconfirmed submission');
+      if (!answer.ok) {
         posting.current = false;
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
         Alert.alert('Sync failed', 'Settle Up rejected the transaction. Please try again.');
