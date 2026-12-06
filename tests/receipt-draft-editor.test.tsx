@@ -222,7 +222,8 @@ test.each([
   expect(screen.getByText(message)).toBeOnTheScreen();
 });
 
-test('a sync that gets no answer says it could not be confirmed and keeps the draft', async () => {
+// A saved draft with its group, payer and every item assigned, which the details open.
+async function openReadyDraft() {
   const draft = {
     ...(await createPhotoDraft(samplePhoto().uri)),
     receipt,
@@ -238,6 +239,11 @@ test('a sync that gets no answer says it could not be confirmed and keeps the dr
   };
   saveDraft(draft);
   jest.mocked(useLocalSearchParams).mockReturnValue({ draftId: draft.id });
+  return draft;
+}
+
+test('a sync that gets no answer says it could not be confirmed and keeps the draft', async () => {
+  const draft = await openReadyDraft();
   const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation((url) => {
     if (typeof url !== 'string') throw new Error('Expected a URL');
@@ -265,6 +271,37 @@ test('a sync that gets no answer says it could not be confirmed and keeps the dr
   expect(sent).toHaveLength(1);
   expect(readDraft(draft.id)?.edits).toEqual(draft.edits);
   expect(screen.getByTestId('sync-transaction')).toBeEnabled();
+});
+
+// Both presses arrive before the screen renders again, so the second still finds Sync
+// enabled: only the press handler keeps it from sending a second transaction.
+test('two presses of Sync before the screen renders again send one transaction', async () => {
+  await openReadyDraft();
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  let answer!: (response: Response) => void;
+  const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation((url) => {
+    if (typeof url !== 'string') throw new Error('Expected a URL');
+    if (url.includes('groups/')) return Promise.resolve(response(groups));
+    if (url.includes('users/')) return Promise.resolve(response(members));
+    return new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+  });
+  await render(<ReceiptDetailsScreen />);
+  await waitFor(() => expect(screen.getByTestId('sync-transaction')).toBeEnabled());
+  const sync = screen.getByTestId('sync-transaction');
+  // React renders again only once the outermost act ends.
+  await act(async () => {
+    await fireEvent.press(sync);
+    await fireEvent.press(sync);
+  });
+  const sent = fetch.mock.calls.filter(
+    ([url]) => typeof url === 'string' && url.includes('transactions/'),
+  );
+  expect(sent).toHaveLength(1);
+  await act(() => answer(new Response(null, { status: 201 })));
+  expect(alert).toHaveBeenCalledTimes(1);
+  expect(alert).toHaveBeenCalledWith('Synced', expect.any(String), expect.any(Array));
 });
 
 test('a missing saved group keeps its edits until the user selects another available group', async () => {
