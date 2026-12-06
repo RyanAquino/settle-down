@@ -181,6 +181,9 @@ const styles = StyleSheet.create({
   },
   selected: { backgroundColor: theme.accentBg },
   roster: { flexGrow: 0, flexShrink: 1 },
+  // A checkbox row and a stepper row are the same height, so the sheet does not move when the
+  // mode changes: the stepper's 44-point buttons and the hairline fit inside it, and vertical
+  // padding would make a stepper row taller.
   person: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -188,7 +191,6 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderColor: theme.border,
     paddingHorizontal: 10,
-    paddingVertical: 4,
     gap: 8,
   },
   name: { ...type.body, flex: 1, color: theme.ink },
