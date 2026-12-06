@@ -1,23 +1,36 @@
 appId: com.ryan.aquino.settledown
-name: Enable notifications in Settings and skip missed reminders
+name: Deny notifications at first launch, enable them in Settings and skip missed reminders
+# A new install asks for the camera, then notifications, as soon as it opens, and
+# never asks again. launchApp allows the camera before the launch, and Maestro
+# answers the notification prompt from all: deny. The home screen shows only once
+# both are answered, so the first step below waits for them.
 ---
 - launchApp:
     permissions:
       all: deny
       camera: allow
+- assertVisible: Point at a receipt
+- tapOn:
+    id: receipt-inbox
+- assertVisible: No saved receipts
+- assertVisible: Turn on notifications
+- takeScreenshot: denied-at-first-launch
+- tapOn: Back
 - tapOn:
     id: verify-offline-reminder-photo
 - assertVisible: 'You.re offline'
 - tapOn: OK
-- assertVisible: Enable reminders
-- tapOn: Scan receipt, Receipt photo
-- assertVisible: CI Receipt Shop
+- assertVisible: Turn on notifications
+- tapOn: Uploading, Receipt photo
+- extendedWaitUntil:
+    visible: CI Receipt Shop
+    timeout: 30000
 - tapOn: Save for later
-- assertVisible: Continue split, CI Receipt Shop
-- assertVisible: Enable reminders
+- assertVisible: Ready, CI Receipt Shop
+- assertVisible: Turn on notifications
 - tapOn:
     id: verify-age-receipt
-- tapOn: Enable reminders
+- tapOn: Turn on notifications
 - extendedWaitUntil:
     visible:
       id: breadcrumb
@@ -105,7 +118,7 @@ name: Enable notifications in Settings and skip missed reminders
     stopApp: false
     permissions:
       camera: allow
-- assertVisible: Continue split, CI Receipt Shop
+- assertVisible: Ready, CI Receipt Shop
 - assertVisible:
     id: verify-receipt-reminder
 - tapOn:
@@ -117,10 +130,10 @@ name: Enable notifications in Settings and skip missed reminders
     id: verify-close-schedule
 - tapOn:
     id: verify-receipt-reminder
-- tapOn: Continue split, CI Receipt Shop
+- tapOn: Ready, CI Receipt Shop
 - extendedWaitUntil:
     visible: Suppressed 1 receipt including this receipt
-    timeout: 20000
+    timeout: 30000
 - takeScreenshot: suppressed-active-split
 - tapOn: Save for later
 - tapOn: Back
@@ -128,8 +141,8 @@ name: Enable notifications in Settings and skip missed reminders
     id: verify-offline-reminder-photo
 - assertVisible: 'You.re offline'
 - tapOn: OK
-- assertVisible: Continue split, CI Receipt Shop
-- assertVisible: Scan receipt, Receipt photo
+- assertVisible: Ready, CI Receipt Shop
+- assertVisible: Uploading, Receipt photo
 - tapOn:
     id: verify-read-schedule
 - assertVisible: 'Elapsed requests: 1'

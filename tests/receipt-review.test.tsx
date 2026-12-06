@@ -1,10 +1,10 @@
-import { render, screen, userEvent, waitFor, within } from '@testing-library/react-native';
+import { act, render, screen, userEvent, waitFor, within } from '@testing-library/react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { uuid } from 'expo';
 import { randomUUID } from 'node:crypto';
 import { Alert } from 'react-native';
 import ReceiptDetailsScreen from '@/app/receipt-details';
-import { readReceipt } from '@/utils/receipt';
+import { receiptSchema } from '@/utils/receipt';
 import { createPhotoDraft, readDraft, saveDraft } from '@/utils/receipt-inbox';
 import { samplePhoto, setupInboxFiles } from './support/inbox-files';
 import {
@@ -18,9 +18,9 @@ import {
 jest.mock('expo-file-system', () =>
   jest.requireActual<typeof import('./support/inbox-files')>('./support/inbox-files'),
 );
+jest.mock('@/utils/scan-notifications', () => ({ dismissScanNotifications: jest.fn() }));
 jest.mock('@/utils/receipt-reminder-lifecycle', () => ({
   setActiveReceiptDraft: jest.fn(),
-  receiptLeftForLater: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock('expo-router', () => ({
   useFocusEffect: (effect: () => void) => {
@@ -28,7 +28,17 @@ jest.mock('expo-router', () => ({
     useEffect(effect, [effect]);
   },
   useLocalSearchParams: jest.fn(),
+  // The details alone in their stack.
+  useNavigation: () => ({
+    addListener: () => () => {},
+    getState: () => ({
+      key: 'stack',
+      index: 0,
+      routes: [{ key: 'receipt-details', name: 'receipt-details' }],
+    }),
+  }),
   usePreventRemove: jest.fn(),
+  useRoute: () => ({ key: 'receipt-details' }),
   router: { back: jest.fn(), dismissTo: jest.fn() },
 }));
 jest.mock('react-native-safe-area-context', () => ({
@@ -80,8 +90,11 @@ function backend(allocate: (body: Record<string, unknown>) => Response) {
 const requestsTo = (fetch: jest.SpiedFunction<typeof globalThis.fetch>, path: string) =>
   fetch.mock.calls.filter(([input]) => urlOf(input).includes(path));
 
+// Opens the scan the way the loading screen does: saved in a draft.
 async function openWith(scan: unknown) {
-  jest.mocked(useLocalSearchParams).mockReturnValue({ data: JSON.stringify(scan) });
+  const draft = await createPhotoDraft(samplePhoto().uri);
+  saveDraft({ ...draft, receipt: receiptSchema.parse(scan) });
+  jest.mocked(useLocalSearchParams).mockReturnValue({ draftId: draft.id });
   await render(<ReceiptDetailsScreen />);
   await screen.findByTestId('paid-by-aya');
 }
@@ -162,6 +175,8 @@ test('a reconciled receipt lists each line, marking the ones a person should che
   expect(card.queryByTestId('receipt-adjustments-notice')).toBeNull();
   expect(screen.getByTestId('item-cost-1')).toHaveDisplayValue('837');
   expect(screen.getByText('Tax included')).toBeOnTheScreen();
+  // The 523 the receipt prints as its tax, not that line added to the two it totals.
+  expect(screen.getByTestId('receipt-tax-amount')).toHaveTextContent('incl. ¥523');
 });
 
 test('a correction the server cannot apply keeps the edit, explains why and can be retried', async () => {
@@ -181,11 +196,12 @@ test('a correction the server cannot apply keeps the edit, explains why and can 
   await user.press(screen.getByTestId('adjustment-item-6'));
   await user.press(screen.getByTestId('adjustment-done'));
 
+  // The server's sentence, with Try again as a word of its own beside it.
+  const retry = await screen.findByTestId('recalculate');
   expect(
-    await screen.findByText(
-      "'スギポイント値引金額' is larger than what its items still cost. Try again",
-    ),
+    within(retry).getByText("'スギポイント値引金額' is larger than what its items still cost."),
   ).toBeOnTheScreen();
+  expect(within(retry).getByText('Try again')).toBeOnTheScreen();
   expect(screen.getByTestId('sync-transaction')).toBeDisabled();
   expect(screen.getByTestId('item-printed-price-1')).toHaveTextContent('¥987');
 
@@ -194,6 +210,65 @@ test('a correction the server cannot apply keeps the edit, explains why and can 
   expect(await screen.findByTestId('item-cost-1')).toHaveDisplayValue('837');
   expect(requestsTo(fetch, '/receipts/allocations/')).toHaveLength(2);
   await waitFor(() => expect(screen.getByTestId('sync-transaction')).toBeEnabled());
+});
+
+// The review shows the failure beside its Try again, so the failure is not worded as an action too.
+test.each([
+  ['an error', () => Promise.resolve(json({ detail: 'Server error' }, 503))],
+  ['no connection', () => Promise.reject(new TypeError('Network request failed'))],
+])('a recalculation answered with %s says try again once', async (_, answer) => {
+  const fetch = backend(() => json(reconciledAllocation));
+  const user = userEvent.setup();
+  await openWith(reconciledScan);
+  const backendFetch = fetch.getMockImplementation();
+  fetch.mockImplementation((input, init) =>
+    urlOf(input).includes('/receipts/allocations/') ? answer() : backendFetch!(input, init),
+  );
+  await user.press(screen.getByTestId('adjustment-3'));
+  await user.press(screen.getByTestId('adjustment-all-items'));
+  await user.press(screen.getByTestId('adjustment-item-6'));
+  await user.press(screen.getByTestId('adjustment-done'));
+  const retry = await screen.findByTestId('recalculate');
+  const words = within(retry)
+    .getAllByText(/./)
+    .map((text) => String(text.props.children))
+    .join(' ');
+  expect(words.match(/try again/gi)).toEqual(['Try again']);
+});
+
+test('the discount lines look disabled while they are recalculated, and only then', async () => {
+  let answer!: () => void;
+  const fetch = backend(() => json(reconciledAllocation));
+  const backendFetch = fetch.getMockImplementation();
+  fetch.mockImplementation((input, init) =>
+    urlOf(input).includes('/receipts/allocations/')
+      ? new Promise((resolve) => {
+          answer = () => resolve(json(reconciledAllocation));
+        })
+      : backendFetch!(input, init),
+  );
+  const user = userEvent.setup();
+  await openWith(reconciledScan);
+  const controls = () => [
+    ...[0, 1, 2, 3].map((index) => screen.getByTestId(`adjustment-${index}`)),
+    screen.getByTestId('add-adjustment'),
+  ];
+  for (const control of controls()) expect(control).not.toHaveStyle({ opacity: 0.4 });
+  await user.press(screen.getByTestId('adjustment-3'));
+  await user.press(screen.getByTestId('adjustment-all-items'));
+  await user.press(screen.getByTestId('adjustment-item-6'));
+  await user.press(screen.getByTestId('adjustment-done'));
+  expect(await screen.findByText('Recalculating everyone’s share…')).toBeOnTheScreen();
+  for (const control of controls()) {
+    expect(control).toBeDisabled();
+    expect(control).toHaveStyle({ opacity: 0.4 });
+  }
+  await act(() => answer());
+  await waitFor(() => expect(screen.queryByText('Recalculating everyone’s share…')).toBeNull());
+  for (const control of controls()) {
+    expect(control).toBeEnabled();
+    expect(control).not.toHaveStyle({ opacity: 0.4 });
+  }
 });
 
 test('a receipt that does not add up is fixed by adding the line that was missed', async () => {
@@ -230,9 +305,7 @@ test('placed lines and their recalculation reopen from the inbox', async () => {
   backend(() => json(reconciledAllocation));
   const user = userEvent.setup();
   const draft = await createPhotoDraft(samplePhoto().uri);
-  const receipt = readReceipt(reviewScan);
-  if (!receipt) throw new Error('fixture did not parse');
-  saveDraft({ ...draft, receipt });
+  saveDraft({ ...draft, receipt: receiptSchema.parse(reviewScan) });
   jest.mocked(useLocalSearchParams).mockReturnValue({ draftId: draft.id });
 
   const { unmount } = await render(<ReceiptDetailsScreen />);

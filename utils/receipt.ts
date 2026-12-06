@@ -51,6 +51,9 @@ export const receiptSchema = z.object({
     .transform((v) => new Date(v))
     .refine((v) => !Number.isNaN(v.getTime())),
   receipt_image_url: z.string().optional(),
+  // The ISO 4217 code of the currency the receipt is printed in, when the backend
+  // could tell. Absent from older backends and from results stored before it.
+  currency: z.string().nullable().optional(),
   // Present only from backends that reconcile receipts themselves.
   decimal_places: z.number().int().optional(),
   adjustments: z.array(adjustmentSchema).optional(),
@@ -85,20 +88,6 @@ export const groupUserSchema = z.object({ name: z.string(), id: z.string() });
 export const usersSchema = z.object({ items: z.array(groupUserSchema).default([]) });
 export type GroupUser = z.output<typeof usersSchema>['items'][number];
 export type ReceiptItem = ReceiptData['receipt_items'][number];
-
-export function readReceipt(value: unknown): ReceiptData | null {
-  const result = receiptSchema.safeParse(value);
-  return result.success ? result.data : null;
-}
-
-export function parseReceipt(value: string | string[] | undefined): ReceiptData | null {
-  if (typeof value !== 'string') return null;
-  try {
-    return readReceipt(JSON.parse(value));
-  } catch {
-    return null;
-  }
-}
 
 // A receipt field is an ungrouped decimal. Preserve the zero placeholder for an
 // empty field and reject partially parsed pasted values.
@@ -220,6 +209,58 @@ export const formatMoney = (n: number, currency: string | null) => {
 // digits from a formatted 0 rather than using formatToParts, which Hermes may lack.
 export const currencySymbol = (currency: string | null) =>
   currency ? formatMoney(0, currency).replace(/[\d\s.,]/g, '') : null;
+
+// An amount as its input field shows it: whole amounts bare, and others with every
+// decimal place of the currency, so 45.3 dollars reads 45.30 like the lines around it.
+// It never drops a digit the amount has, since the field holds what is split.
+export function amountInput(amount: number, decimalPlaces: number) {
+  if (Number.isInteger(amount)) return String(amount);
+  const padded = amount.toFixed(decimalPlaces);
+  return Number(padded) === amount ? padded : String(amount);
+}
+
+// The original name to show under a translated one, unless it only repeats it, in
+// any case or width: Japanese receipts often print Latin names in full-width letters.
+export function secondaryName(primary: string, original: string): string | undefined {
+  const folded = (name: string) => name.normalize('NFKC').trim().toLocaleLowerCase();
+  return primary.trim() && original.trim() && folded(primary) !== folded(original)
+    ? original
+    : undefined;
+}
+
+// The tax a receipt prints for its whole total, or null when it prints none.
+// The backend returns one entry per printed tax line. A line without a rate beside
+// the lines for each rate (内消費税等) is their total, never more tax, and the backend
+// counts only the lines with a rate whenever one is printed (`_reading` in its
+// receipts/allocation.py). So the tax is each rate's own when every rate prints
+// it, and otherwise the tax printed without a rate.
+function printedTax(lines: NonNullable<ReceiptData['tax_lines']>) {
+  const eachRate = lines.filter(({ rate }) => rate !== null);
+  // A 0% line has no tax to print.
+  const complete =
+    eachRate.length > 0 &&
+    eachRate.every(({ rate, tax_amount }) => rate === 0 || tax_amount !== null);
+  const printed = (complete ? eachRate : lines.filter(({ rate }) => rate === null)).flatMap(
+    ({ tax_amount }) => (tax_amount === null ? [] : [tax_amount]),
+  );
+  return printed.length > 0 ? printed.reduce((sum, amount) => sum + amount, 0) : null;
+}
+
+// The tax already inside a total that includes it: the tax the receipt prints while
+// the rate is the scanned one, otherwise the share that rate implies, in whole minor
+// units. Null when there is no rate or no total to take it from.
+export function includedTax(receipt: ReceiptData, taxPercentage: number, currency: string | null) {
+  const total = receipt.total_amount;
+  if (!(taxPercentage > 0) || !(total > 0)) return null;
+  const printed =
+    taxPercentage === receipt.tax_percentage ? printedTax(receipt.tax_lines ?? []) : null;
+  if (printed !== null) return printed;
+  const scale = 10 ** (receipt.decimal_places ?? moneyDigits(currency));
+  // The total in whole minor units first: 4.06 × 100 is 405.99999999999994, which
+  // would round a tax of exactly half a cent down instead of up.
+  const units = Math.round(total * scale);
+  return Math.round((units * taxPercentage) / (100 + taxPercentage)) / scale;
+}
 
 // The printed price of a line: `list_price` from backends that report it,
 // otherwise the cost, which older backends set to the printed price less its

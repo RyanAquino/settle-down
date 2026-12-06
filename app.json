@@ -10,7 +10,7 @@
     "ios": {
       "supportsTablet": true,
       "infoPlist": {
-        "NSCameraUsageDescription": "This app uses the camera to capture high-quality photos.",
+        "NSCameraUsageDescription": "Settle Down uses the camera to photograph your receipts.",
         "ITSAppUsesNonExemptEncryption": false
       },
       "bundleIdentifier": "com.ryan.aquino.settledown"
@@ -41,7 +41,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow $(PRODUCT_NAME) to access your camera",
+          "cameraPermission": "Settle Down uses the camera to photograph your receipts.",
           "microphonePermission": false,
           "recordAudioAndroid": false
         }

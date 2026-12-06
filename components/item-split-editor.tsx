@@ -181,6 +181,12 @@ const styles = StyleSheet.create({
   },
   selected: { backgroundColor: theme.accentBg },
   roster: { flexGrow: 0, flexShrink: 1 },
+  // A checkbox row and a stepper row are the same height, so the sheet does not move when the
+  // mode changes: the stepper's 44-point buttons and the hairline fit inside it, and vertical
+  // padding would make a stepper row taller. The name pads itself instead, which only shows
+  // once it outgrows the row (at a large text size, or in three lines beside the stepper) and
+  // keeps it off the separators. The stepper leaves the name less width, so a name that takes
+  // more lines there makes that row taller than its checkbox row.
   person: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -188,10 +194,9 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderColor: theme.border,
     paddingHorizontal: 10,
-    paddingVertical: 4,
     gap: 8,
   },
-  name: { ...type.body, flex: 1, color: theme.ink },
+  name: { ...type.body, flex: 1, paddingVertical: 4, color: theme.ink },
   stepper: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   step: {
     width: 44,

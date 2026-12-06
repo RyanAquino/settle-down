@@ -8,15 +8,17 @@ name: Verify group delivery, active suppression and stale taps
     id: verify-offline-reminder-photo
 - assertVisible: 'You.re offline'
 - tapOn: OK
-- tapOn: Scan receipt, Receipt photo
-- assertVisible: CI Receipt Shop
+- tapOn: Uploading, Receipt photo
+- extendedWaitUntil:
+    visible: CI Receipt Shop
+    timeout: 30000
 - tapOn: Save for later
 - tapOn: Back
 - tapOn:
     id: verify-offline-reminder-photo
 - assertVisible: 'You.re offline'
 - tapOn: OK
-- assertVisible: Scan receipt, Receipt photo
+- assertVisible: Uploading, Receipt photo
 - tapOn:
     id: verify-read-schedule
 - assertVisible: 'Elapsed requests: 2'
@@ -106,10 +108,10 @@ name: Verify group delivery, active suppression and stale taps
 - assertVisible: Receipt inbox
 - tapOn:
     id: verify-receipt-reminder
-- tapOn: Continue split, CI Receipt Shop
+- tapOn: Ready, CI Receipt Shop
 - extendedWaitUntil:
     visible: Suppressed 2 receipts including this receipt
-    timeout: 20000
+    timeout: 30000
 - extendedWaitUntil:
     visible: Presented 1 receipt excluding this receipt
     timeout: 20000

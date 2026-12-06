@@ -1,5 +1,5 @@
 import Constants from 'expo-constants';
-import { apiBaseUrl as configuredApiBaseUrl } from '@/utils/api';
+import { apiBaseUrl as configuredApiBaseUrl, apiHeaders, apiRequest } from '@/utils/api';
 import {
   View,
   Text,
@@ -17,30 +17,43 @@ import {
   Animated,
   Easing,
 } from 'react-native';
-import { useLocalSearchParams, usePreventRemove, router } from 'expo-router';
-import { useState, useEffect, useCallback, useMemo, useRef, type ComponentRef } from 'react';
+import { useFocusEffect, useLocalSearchParams, router } from 'expo-router';
+import {
+  useState,
+  useEffect,
+  useCallback,
+  useId,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+  type ComponentRef,
+} from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import * as Haptics from 'expo-haptics';
 import VerifyReminderDelivery from '@/components/verify-reminder-delivery';
 import { theme, shadow, type, buildUserColorMap, initialFor } from '@/utils/theme';
 import { Entrance, PressableScale } from '@/components/motion';
+import { RetryBox } from '@/components/retry-box';
 import ItemSplitEditor from '@/components/item-split-editor';
 import ReceiptAdjustmentEditor from '@/components/receipt-adjustment-editor';
 import ReceiptAdjustments from '@/components/receipt-adjustments';
 import ReceiptSharePreview from '@/components/receipt-share-preview';
 
 import {
+  amountInput,
   applyAllocation,
   currencySymbol,
   formatMoney,
   groupsSchema,
+  includedTax,
+  moneyDigits,
   needsReview,
   usersSchema,
-  parseReceipt,
   parseReceiptAmount,
   printedPrice,
   receiptTotals,
+  secondaryName,
   splitReceipt,
   type ItemAssignment,
   type ReceiptAdjustment,
@@ -55,11 +68,30 @@ import {
   type ReceiptDraft,
   type ReceiptEdits,
 } from '@/utils/receipt-inbox';
-import { receiptLeftForLater } from '@/utils/receipt-reminder-lifecycle';
+import {
+  confirmSubmission,
+  releaseSubmission,
+  startSubmission,
+  submissionOf,
+  subscribeToSubmissions,
+} from '@/utils/receipt-submissions';
+import { dismissScanNotifications } from '@/utils/scan-notifications';
 import { useActiveReceiptDraft } from '@/utils/use-active-receipt-draft';
+import { useLeaveHistory } from '@/utils/use-leave-history';
+import { useLeaveWhenReopened } from '@/utils/use-leave-when-reopened';
 import { retryApiCall } from '@/utils/retry';
 import { previewReceipt, reconcileReceipt } from '@/utils/receipt-preview';
 import { recalculateReceipt } from '@/utils/receipt-recalculation';
+
+// The backend reads Settle Up to answer these, and gives each call it makes there up
+// to 30 seconds (its UPSTREAM_HTTP_TIMEOUT). A list that takes longer than this is
+// asked for again, and finds what the backend has cached of it meanwhile.
+const listTimeout = 15_000;
+// A transaction is sent once, since nothing stops a second one from being created.
+// Before it answers, the backend may sign in, read the group and its members and
+// write the transaction: four calls to Settle Up, so only a longer wait than those
+// says that no answer is coming.
+const transactionTimeout = 130_000;
 
 function sampleReceipt(): ReceiptData {
   return {
@@ -113,9 +145,8 @@ export default function ReceiptDetailsScreen() {
   const draft = useMemo(() => (draftId ? readDraft(draftId) : null), [draftId]);
   const receipt = useMemo(() => {
     if (params.useMockData === 'true') return sampleReceipt();
-    if (draftId && !draft) return null;
-    return draft?.receipt ?? parseReceipt(params.data);
-  }, [draftId, draft, params.useMockData, params.data]);
+    return draft?.receipt ?? null;
+  }, [draft, params.useMockData]);
   useEffect(() => {
     if (reminder && draftId && !draft) {
       router.replace({ pathname: '/inbox', params: { missingReceipt: reminder } });
@@ -138,14 +169,10 @@ export default function ReceiptDetailsScreen() {
       </View>
     );
   }
-  const photoUri = draft
-    ? draftPhotoUri(draft)
-    : typeof params.photoUri === 'string'
-      ? params.photoUri
-      : '';
+  const photoUri = draft ? draftPhotoUri(draft) : '';
   return (
     <ReceiptEditor
-      key={draftId || String(params.data ?? 'sample')}
+      key={draftId || 'sample'}
       apiBaseUrl={
         Constants.expoConfig?.extra?.verifyMissingBackend === true &&
         params.verifyMissingBackend === 'true'
@@ -159,6 +186,15 @@ export default function ReceiptDetailsScreen() {
     />
   );
 }
+
+// The sheet open over a receipt's details, one at a time: the group picker, the date
+// picker (iOS; Android shows its own dialogs), one item's split, one discount or points
+// line, the share preview or the photo.
+type Sheet =
+  | { kind: 'groups' | 'shares' | 'photo' }
+  | { kind: 'date'; value: Date }
+  | { kind: 'split'; itemOrder: number }
+  | { kind: 'adjustment'; index: number | 'new' };
 
 function ReceiptEditor({
   apiBaseUrl,
@@ -174,7 +210,13 @@ function ReceiptEditor({
   reminder: string;
 }) {
   useActiveReceiptDraft(draft?.id);
+  const leaveHistory = useLeaveHistory();
   const insets = useSafeAreaInsets();
+  // Opening a receipt clears its own scan-result notification, and no other.
+  const scanId = draft?.scan?.id;
+  useEffect(() => {
+    if (scanId) void dismissScanNotifications([scanId]);
+  }, [scanId]);
   // Hydrate before mounting the editor. The initial roster download must never reset
   // a saved payer or assignment while the receipt is reopening.
   const [edits, setEdits] = useState<ReceiptEdits>(
@@ -191,31 +233,42 @@ function ReceiptEditor({
   );
   const latest = useRef(edits);
   const mounted = useRef(true);
-  const posting = useRef(false);
   const [saveFailed, setSaveFailed] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
+  // A receipt can have a second details screen while the first still posts its
+  // transaction, so what is known of its submission is shared by its draft. A sample
+  // receipt has no draft, and its submission is this screen's alone.
+  const ownSubmission = useId();
+  const submissionId = draft?.id ?? ownSubmission;
+  const submission = useSyncExternalStore(subscribeToSubmissions, () => submissionOf(submissionId));
+  const isSyncing = submission === 'sending';
+  const submitted = submission === 'sent';
+  // Only the screen posting the transaction holds its place in the history until it is
+  // answered. Another screen of the receipt holds no request, and can be left meanwhile.
+  // Once it is answered, the screen leaves if the receipt's details are above it then.
+  const [posting, setPosting] = useState(false);
+  useLeaveWhenReopened(draft?.id, posting);
   const [groups, setGroups] = useState<SettleUpGroup[]>(edits.group ? [edits.group] : []);
   const [isLoadingGroups, setIsLoadingGroups] = useState(false);
   const [groupsError, setGroupsError] = useState<string | null>(null);
-  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isLoadingUsers, setIsLoadingUsers] = useState(false);
   const [rosterVerified, setRosterVerified] = useState(false);
   const [groupsFetchAttempts, setGroupsFetchAttempts] = useState(0);
-  const [splitItemOrder, setSplitItemOrder] = useState<number | null>(null);
-  const [editingAdjustment, setEditingAdjustment] = useState<number | 'new' | null>(null);
   const [recalculating, setRecalculating] = useState(false);
   const [recalculationError, setRecalculationError] = useState<string | null>(null);
   const requests = useRef({ groups: 0, members: 0, allocation: 0 });
-  const [isSyncing, setIsSyncing] = useState(false);
-  const [showShares, setShowShares] = useState(false);
-  const [showPhoto, setShowPhoto] = useState(false);
-  const [pendingDate, setPendingDate] = useState<Date | null>(null);
+  const [sheet, setSheet] = useState<Sheet | null>(null);
+  const closeSheet = () => setSheet(null);
+  // A notification tap can open another receipt over this one at any moment, and this
+  // screen stays underneath. React Native keeps a modal up while its screen is only
+  // covered, so a sheet left open here would show over that other receipt. Whatever
+  // sheet is open closes when this screen stops being the one on top.
+  useFocusEffect(useCallback(() => () => setSheet(null), []));
   const [assignProgress] = useState(() => new Animated.Value(0));
-  usePreventRemove(isSyncing);
 
   const changeEdits = useCallback(
     (patch: Partial<ReceiptEdits>) => {
-      if (!mounted.current || posting.current) return false;
+      // A receipt on its way to Settle Up, or there already, is no longer edited.
+      if (!mounted.current || submissionOf(submissionId)) return false;
       const next = { ...latest.current, ...patch };
       latest.current = next;
       setEdits(next);
@@ -231,7 +284,7 @@ function ReceiptEditor({
       }
       return true;
     },
-    [draft, receipt],
+    [draft, receipt, submissionId],
   );
 
   const {
@@ -290,16 +343,15 @@ function ReceiptEditor({
       setIsLoadingUsers(true);
       setRosterVerified(false);
       try {
-        const authToken = process.env.EXPO_PUBLIC_AUTH_TOKEN;
-        const headers: Record<string, string> = { 'ngrok-skip-browser-warning': 'true' };
-        if (authToken) headers.Authorization = `Bearer ${authToken}`;
-        const response = await retryApiCall(() =>
-          fetch(`${apiBaseUrl}/api/v1/settle-up/users/?group_id=${encodeURIComponent(groupId)}`, {
-            headers,
-          }),
+        const answer = await retryApiCall(() =>
+          apiRequest(
+            `${apiBaseUrl}/api/v1/settle-up/users/?group_id=${encodeURIComponent(groupId)}`,
+            { headers: apiHeaders() },
+            listTimeout,
+          ),
         );
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const { items: members } = usersSchema.parse(await response.json());
+        if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
+        const { items: members } = usersSchema.parse(answer.body);
         if (request !== requests.current.members || latest.current.group?.id !== groupId) return;
         const ids = new Set(members.map((user) => user.id));
         const assignments = Object.fromEntries(
@@ -332,19 +384,23 @@ function ReceiptEditor({
       setGroupsError(null);
       setGroupsFetchAttempts((p) => (isAutoRetry ? p + 1 : 1));
       try {
-        const authToken = process.env.EXPO_PUBLIC_AUTH_TOKEN;
-        const headers: Record<string, string> = { 'ngrok-skip-browser-warning': 'true' };
-        if (authToken) headers.Authorization = `Bearer ${authToken}`;
-        const response = await retryApiCall(() =>
-          fetch(`${apiBaseUrl}/api/v1/settle-up/groups/`, { headers }),
+        const answer = await retryApiCall(() =>
+          apiRequest(
+            `${apiBaseUrl}/api/v1/settle-up/groups/`,
+            { headers: apiHeaders() },
+            listTimeout,
+          ),
         );
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const { items } = groupsSchema.parse(await response.json());
+        if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
+        const { items } = groupsSchema.parse(answer.body);
         if (request !== requests.current.groups) return;
         setGroups(items);
         setGroupsFetchAttempts(0);
         const saved = latest.current.group;
-        const group = saved ? (items.find((g) => g.id === saved.id) ?? saved) : items[0];
+        // A new receipt starts in a group that keeps its currency, when one does.
+        const group = saved
+          ? (items.find((g) => g.id === saved.id) ?? saved)
+          : (items.find((g) => receipt.currency && g.currency === receipt.currency) ?? items[0]);
         if (group) {
           changeEdits({ group });
           void fetchGroupUsers(group.id);
@@ -355,7 +411,7 @@ function ReceiptEditor({
         if (request === requests.current.groups) setIsLoadingGroups(false);
       }
     },
-    [apiBaseUrl, changeEdits, fetchGroupUsers],
+    [apiBaseUrl, changeEdits, fetchGroupUsers, receipt.currency],
   );
 
   useEffect(() => {
@@ -404,7 +460,7 @@ function ReceiptEditor({
   const updateTaxPercentage = (value: string) => changeEdits({ tax: value });
   const editDate = () => {
     if (Platform.OS !== 'android') {
-      setPendingDate(shopInfo.receipt_date);
+      setSheet({ kind: 'date', value: shopInfo.receipt_date });
       return;
     }
 
@@ -451,7 +507,7 @@ function ReceiptEditor({
     });
   };
   const saveAdjustments = (next: ReceiptAdjustment[]) => {
-    setEditingAdjustment(null);
+    closeSheet();
     // Typed costs belonged to the old split; the recalculation replaces them.
     if (changeEdits({ adjustments: next, allocation: undefined, costs: {} })) {
       void recalculate(next);
@@ -464,12 +520,11 @@ function ReceiptEditor({
   const getSelectedGroupName = () => edits.group?.name || 'Select group';
 
   const showGroupPicker = () => {
-    if (groups.length > 0) setIsDropdownOpen(true);
+    if (groups.length > 0) setSheet({ kind: 'groups' });
   };
   const handleGroupSelection = (g: SettleUpGroup) => {
-    setIsDropdownOpen(false);
+    closeSheet();
     if (g.id !== selectedGroupId) {
-      setSplitItemOrder(null);
       setGroupsError(null);
       changeEdits({ group: g, members: [], payer: '', assignments: {} });
       void fetchGroupUsers(g.id);
@@ -477,7 +532,7 @@ function ReceiptEditor({
   };
 
   const syncTransaction = async () => {
-    if (!apiBaseUrl || posting.current || !rosterVerified) return;
+    if (!apiBaseUrl || submissionOf(submissionId) || !rosterVerified) return;
     if (!selectedGroupId) return Alert.alert('Pick a group', 'Please select a settle-up group.');
     if (!paidByUserId) return Alert.alert('Who paid?', 'Please select who paid for this receipt.');
     const unassigned = editableItems.filter((item) => !userSelections[item.item_order]);
@@ -491,8 +546,13 @@ function ReceiptEditor({
         'The items and tax must add up to the scanned total.',
       );
 
-    posting.current = true;
-    setIsSyncing(true);
+    // A tap can open another receipt over this one while the transaction is being posted,
+    // and the answer's alert then comes up over that receipt, so it names this one.
+    const shop = shopInfo.en_shop_name || shopInfo.jp_shop_name;
+    const named = shop ? `${shop} receipt` : `receipt of ${formatDate(shopInfo.receipt_date)}`;
+
+    if (!startSubmission(submissionId)) return;
+    setPosting(true);
     try {
       const payload = {
         purpose: shopInfo.en_shop_name || shopInfo.jp_shop_name || 'Receipt',
@@ -505,48 +565,48 @@ function ReceiptEditor({
         receipt_image_url: shopInfo.receipt_image_url,
       };
 
-      const authToken = process.env.EXPO_PUBLIC_AUTH_TOKEN;
-      const headers: { [key: string]: string } = {
-        'ngrok-skip-browser-warning': 'true',
-        'Content-Type': 'application/json',
-      };
-      if (authToken) headers.Authorization = `Bearer ${authToken}`;
-
       // The create endpoint has no idempotency key. A lost response may still have
-      // created the transaction, so only send once per explicit submission.
-      const response = await fetch(`${apiBaseUrl}/api/v1/settle-up/transactions/`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-      });
-      if (response.status >= 500 || response.status === 408)
-        throw new Error('Unconfirmed submission');
-      if (!response.ok) {
-        posting.current = false;
+      // created the transaction, so only send once per explicit submission. One that
+      // gets no answer in time is as unconfirmed as one whose answer was lost.
+      const answer = await apiRequest(
+        `${apiBaseUrl}/api/v1/settle-up/transactions/`,
+        {
+          method: 'POST',
+          headers: apiHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(payload),
+        },
+        transactionTimeout,
+      );
+      if (answer.status >= 500 || answer.status === 408) throw new Error('Unconfirmed submission');
+      if (!answer.ok) {
+        releaseSubmission(submissionId);
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
-        Alert.alert('Sync failed', 'Settle Up rejected the transaction. Please try again.');
+        Alert.alert('Sync failed', `Settle Up rejected your ${named}. Please try again.`);
         return;
       }
-      setSubmitted(true);
-      let message = 'Transaction sent to Settle Up.';
+      confirmSubmission(submissionId);
+      let message = `Your ${named} was sent to Settle Up.`;
       if (draft) {
         try {
           removeDraft(draft.id);
         } catch {
           message += ' Couldn’t remove the local draft. Discard it from the inbox.';
         }
+        if (draft.scan) void dismissScanNotifications([draft.scan.id]);
       }
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      Alert.alert('Synced', message, [{ text: 'OK', onPress: () => router.back() }]);
+      // A tap can open another receipt over this one while the transaction is being posted
+      // or the alert is up, and `router.back()` would then close that receipt, not this one.
+      Alert.alert('Synced', message, [{ text: 'OK', onPress: leaveHistory }]);
     } catch {
-      posting.current = false;
+      releaseSubmission(submissionId);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
       Alert.alert(
         'Couldn’t confirm sync',
-        'Check your Settle Up group before trying again. The transaction may already have been posted.',
+        `Check your Settle Up group before sending your ${named} again. It may already have been posted.`,
       );
     } finally {
-      setIsSyncing(false);
+      setPosting(false);
     }
   };
 
@@ -558,8 +618,24 @@ function ReceiptEditor({
   const taxIncluded = balance?.taxAmount === 0 && editableTaxPercentage > 0;
   const receiptPhoto = photoUri || shopInfo.receipt_image_url;
   const currency = edits.group?.currency ?? null;
+  // What the prices already hold, shown instead of the 0 that is added on top.
+  const taxInside = taxIncluded ? includedTax(current, editableTaxPercentage, currency) : null;
+  // Settle Up records the group's currency and nothing converts, so say when they differ.
+  const otherCurrency =
+    receipt.currency && currency && receipt.currency !== currency ? receipt.currency : null;
+  const shopName = shopInfo.en_shop_name || shopInfo.jp_shop_name;
+  const shopOriginal = shopInfo.en_shop_name
+    ? secondaryName(shopInfo.en_shop_name, shopInfo.jp_shop_name)
+    : undefined;
   const priceSymbol = currencySymbol(currency);
-  const splitItem = editableItems.find((item) => item.item_order === splitItemOrder);
+  // The receipt's own decimals, from backends that report them.
+  const places = receipt.decimal_places ?? moneyDigits(currency);
+  const splitItem =
+    sheet?.kind === 'split'
+      ? editableItems.find((item) => item.item_order === sheet.itemOrder)
+      : undefined;
+  const editingAdjustment = sheet?.kind === 'adjustment' ? sheet.index : null;
+  const pendingDate = sheet?.kind === 'date' ? sheet.value : null;
   const splitAssignment = splitItem ? userSelections[splitItem.item_order] : undefined;
   const assignedCount = Object.keys(userSelections).length;
   const allAssigned = editableItems.length > 0 && assignedCount === editableItems.length;
@@ -570,6 +646,11 @@ function ReceiptEditor({
     !recalculating &&
     !!selectedGroupId &&
     groupUsers.length > 0;
+  // The preview shows a complete receipt only. An answer that arrives under an open
+  // preview can leave the receipt incomplete (a refreshed roster drops a member, and
+  // with them an assignment), and the preview then closes for good: hidden but still the
+  // open sheet, it would come back by itself with the change that completes the receipt.
+  if (sheet?.kind === 'shares' && !canPreview) setSheet(null);
   const readyToSync = canPreview && !!paidByUserId && rosterVerified && !submitted;
 
   // -------- render --------
@@ -601,12 +682,11 @@ function ReceiptEditor({
             <Text style={styles.headerKicker}>RECEIPT</Text>
             {draft && !submitted ? (
               <PressableScale
+                style={isSyncing && styles.disabled}
                 disabled={isSyncing}
                 onPress={() => {
-                  if (changeEdits({})) {
-                    router.dismissTo('/inbox');
-                    void receiptLeftForLater();
-                  }
+                  // Saving the draft reschedules its reminders through the inbox.
+                  if (changeEdits({})) router.dismissTo('/inbox');
                 }}
               >
                 <Text style={styles.summaryActionText}>Save for later</Text>
@@ -617,11 +697,9 @@ function ReceiptEditor({
           </View>
 
           <Text style={styles.shopName} numberOfLines={2}>
-            {shopInfo.en_shop_name || shopInfo.jp_shop_name || 'Untitled shop'}
+            {shopName || 'Untitled shop'}
           </Text>
-          {shopInfo.en_shop_name && shopInfo.jp_shop_name ? (
-            <Text style={styles.shopNameJP}>{shopInfo.jp_shop_name}</Text>
-          ) : null}
+          {shopOriginal ? <Text style={styles.shopNameJP}>{shopOriginal}</Text> : null}
 
           <PressableScale
             testID="receipt-date"
@@ -637,45 +715,59 @@ function ReceiptEditor({
         </Entrance>
 
         {saveFailed && (
-          <PressableScale style={styles.retryBtn} onPress={() => changeEdits({})}>
-            <Text style={styles.retryBtnText}>Couldn’t save your changes. Tap to retry.</Text>
-          </PressableScale>
+          <RetryBox
+            style={styles.saveRetry}
+            message="Couldn’t save your changes."
+            action="Retry"
+            onPress={() => changeEdits({})}
+            testID="save-retry"
+          />
         )}
 
         {/* Group — compact single-line pill card */}
         <Entrance delay={70} style={styles.groupCard}>
-          <Text style={styles.eyebrow}>GROUP</Text>
+          <View style={styles.groupRow}>
+            <Text style={styles.eyebrow}>GROUP</Text>
+            {isLoadingGroups && !edits.group ? (
+              <ActivityIndicator size="small" color={theme.ink} />
+            ) : (
+              <PressableScale
+                style={styles.groupValue}
+                testID="receipt-group"
+                scaleTo={0.97}
+                onPress={showGroupPicker}
+                disabled={groups.length === 0}
+              >
+                <Text
+                  style={[styles.groupValueText, groups.length === 0 && styles.fieldValueTextDim]}
+                  numberOfLines={1}
+                >
+                  {edits.group ? getSelectedGroupName() : 'No groups'}
+                </Text>
+                {groups.length > 0 && <Text style={styles.chev}>↓</Text>}
+              </PressableScale>
+            )}
+          </View>
+          {/* Under the row, so the group's name keeps its room and the row never moves. */}
           {!apiBaseUrl && (
-            <Text style={styles.retryBtnText}>This build is missing its backend URL.</Text>
+            <Text style={styles.groupNotice}>This build is missing its backend URL.</Text>
           )}
           {groupsError && (
-            <PressableScale
-              style={styles.retryBtn}
-              haptic="light"
+            <RetryBox
+              style={styles.groupRetry}
+              message={groupsError}
+              action="Retry"
               onPress={() => {
                 void fetchSettleUpGroups(false);
               }}
-            >
-              <Text style={styles.retryBtnText}>{groupsError} Retry</Text>
-            </PressableScale>
+              testID="groups-retry"
+            />
           )}
-          {isLoadingGroups && !edits.group ? (
-            <ActivityIndicator size="small" color={theme.ink} />
-          ) : (
-            <PressableScale
-              style={styles.groupValue}
-              testID="receipt-group"
-              scaleTo={0.97}
-              onPress={showGroupPicker}
-              disabled={groups.length === 0}
-            >
-              <Text
-                style={[styles.groupValueText, groups.length === 0 && styles.fieldValueTextDim]}
-              >
-                {edits.group ? getSelectedGroupName() : 'No groups'}
-              </Text>
-              {groups.length > 0 && <Text style={styles.chev}>↓</Text>}
-            </PressableScale>
+          {otherCurrency && edits.group && (
+            <Text testID="receipt-currency-warning" style={styles.currencyWarning}>
+              This receipt is in {otherCurrency}, but {edits.group.name} records {currency}. Amounts
+              are not converted.
+            </Text>
           )}
         </Entrance>
 
@@ -747,6 +839,9 @@ function ReceiptEditor({
           {editableItems.map((item, index) => {
             const assigned = userSelections[item.item_order];
             const split = typeof assigned === 'object' ? assigned : undefined;
+            const original = item.english_name
+              ? secondaryName(item.english_name, item.japanese_name)
+              : undefined;
             const splitSummary = split?.portions
               .map(({ memberId, units }) => {
                 const name = groupUsers.find((user) => user.id === memberId)?.name;
@@ -766,9 +861,9 @@ function ReceiptEditor({
                   <Text style={styles.itemName} numberOfLines={1}>
                     {item.english_name || item.japanese_name}
                   </Text>
-                  {item.english_name && item.japanese_name ? (
+                  {original ? (
                     <Text style={styles.itemNameJP} numberOfLines={1}>
-                      {item.japanese_name}
+                      {original}
                     </Text>
                   ) : null}
                 </View>
@@ -794,7 +889,7 @@ function ReceiptEditor({
                         style={styles.priceInput}
                         testID={`item-cost-${item.item_order}`}
                         accessibilityLabel={`Cost of ${item.english_name || item.japanese_name}`}
-                        value={costInputs[item.item_order] ?? item.cost.toString()}
+                        value={costInputs[item.item_order] ?? amountInput(item.cost, places)}
                         onChangeText={(t) => updateItemCost(item.item_order, t)}
                         keyboardType="decimal-pad"
                         selectTextOnFocus
@@ -881,7 +976,7 @@ function ReceiptEditor({
                     {groupUsers.length > 1 && (
                       <PressableScale
                         style={[styles.assignChip, split && styles.sharedChipSelected]}
-                        onPress={() => setSplitItemOrder(item.item_order)}
+                        onPress={() => setSheet({ kind: 'split', itemOrder: item.item_order })}
                         testID={`item-${item.item_order}-split`}
                         accessibilityLabel={`Split ${item.english_name || item.japanese_name}`}
                       >
@@ -916,8 +1011,8 @@ function ReceiptEditor({
                   ? 'Not recalculated yet.'
                   : null)
               }
-              onEdit={setEditingAdjustment}
-              onAdd={() => setEditingAdjustment('new')}
+              onEdit={(index) => setSheet({ kind: 'adjustment', index })}
+              onAdd={() => setSheet({ kind: 'adjustment', index: 'new' })}
               onRetry={() => {
                 void recalculate(adjustments);
               }}
@@ -955,8 +1050,17 @@ function ReceiptEditor({
                 />
                 <Text style={styles.taxInputSuffix}>%</Text>
               </View>
-              <Text style={styles.taxAmount}>
-                {reviewing ? '—' : formatMoney(balance?.taxAmount ?? taxAmount, currency)}
+              <Text
+                testID="receipt-tax-amount"
+                style={[styles.taxAmount, taxIncluded && styles.taxAmountIncluded]}
+              >
+                {reviewing
+                  ? '—'
+                  : taxIncluded
+                    ? taxInside === null
+                      ? ''
+                      : `incl. ${formatMoney(taxInside, currency)}`
+                    : formatMoney(balance?.taxAmount ?? taxAmount, currency)}
               </Text>
             </View>
           </View>
@@ -975,14 +1079,17 @@ function ReceiptEditor({
           )}
           <View style={styles.summaryActions}>
             {receiptPhoto ? (
-              <PressableScale style={styles.summaryAction} onPress={() => setShowPhoto(true)}>
+              <PressableScale
+                style={styles.summaryAction}
+                onPress={() => setSheet({ kind: 'photo' })}
+              >
                 <Text style={styles.summaryActionText}>View receipt</Text>
               </PressableScale>
             ) : null}
             <PressableScale
-              style={[styles.summaryAction, !canPreview && styles.previewDisabled]}
+              style={[styles.summaryAction, !canPreview && styles.disabled]}
               disabled={!canPreview}
-              onPress={() => setShowShares(true)}
+              onPress={() => setSheet({ kind: 'shares' })}
               testID="show-my-share"
             >
               <Text style={styles.summaryActionText}>Show me my share</Text>
@@ -1007,19 +1114,21 @@ function ReceiptEditor({
         <Text style={styles.footerHint}>
           {submitted
             ? 'Synced to Settle Up.'
-            : readyToSync
-              ? 'Ready to sync.'
-              : reviewing || recalculating
-                ? 'Review the discounts and points.'
-                : !balance && editableItems.length > 0
-                  ? 'Check the receipt amounts.'
-                  : !selectedGroupId
-                    ? 'Pick a group to continue.'
-                    : !rosterVerified && allAssigned && paidByUserId
-                      ? 'Refresh group members to sync.'
-                      : !paidByUserId
-                        ? 'Select who paid.'
-                        : `${editableItems.length - assignedCount} item${editableItems.length - assignedCount === 1 ? '' : 's'} left to assign.`}
+            : isSyncing
+              ? 'Sending to Settle Up…'
+              : readyToSync
+                ? 'Ready to sync.'
+                : reviewing || recalculating
+                  ? 'Review the discounts and points.'
+                  : !balance && editableItems.length > 0
+                    ? 'Check the receipt amounts.'
+                    : !selectedGroupId
+                      ? 'Pick a group to continue.'
+                      : !rosterVerified && allAssigned && paidByUserId
+                        ? 'Refresh group members to sync.'
+                        : !paidByUserId
+                          ? 'Select who paid.'
+                          : `${editableItems.length - assignedCount} item${editableItems.length - assignedCount === 1 ? '' : 's'} left to assign.`}
         </Text>
         <PressableScale
           scaleTo={0.98}
@@ -1051,7 +1160,7 @@ function ReceiptEditor({
           items={editableItems}
           currency={currency}
           decimalPlaces={receipt.decimal_places ?? 0}
-          onCancel={() => setEditingAdjustment(null)}
+          onCancel={closeSheet}
           onSave={(adjustment) =>
             saveAdjustments(
               editingAdjustment === 'new'
@@ -1076,34 +1185,34 @@ function ReceiptEditor({
           users={groupUsers}
           currency={currency}
           initial={typeof splitAssignment === 'object' ? splitAssignment : undefined}
-          onCancel={() => setSplitItemOrder(null)}
+          onCancel={closeSheet}
           onSave={(split) => {
             assignItem(splitItem.item_order, split);
-            setSplitItemOrder(null);
+            closeSheet();
           }}
         />
       )}
 
-      {showShares && canPreview && balance && (
+      {sheet?.kind === 'shares' && canPreview && balance && (
         <ReceiptSharePreview
           shares={previewReceipt(editableItems, userSelections, groupUsers, currency, balance)}
           total={total}
           currency={currency}
           title={shopInfo.en_shop_name || shopInfo.jp_shop_name || 'Receipt'}
           taxIncluded={taxIncluded}
-          onClose={() => setShowShares(false)}
+          onClose={closeSheet}
         />
       )}
 
-      {showPhoto && (
-        <Modal transparent animationType="fade" onRequestClose={() => setShowPhoto(false)}>
+      {sheet?.kind === 'photo' && (
+        <Modal transparent animationType="fade" onRequestClose={closeSheet}>
           <View style={styles.modalOverlay}>
             <View style={[styles.modalCard, styles.photoCard]}>
               <View style={styles.modalHeader}>
                 <Text style={styles.modalTitle}>Receipt photo</Text>
                 <PressableScale
                   style={styles.modalClose}
-                  onPress={() => setShowPhoto(false)}
+                  onPress={closeSheet}
                   accessibilityLabel="Close receipt photo"
                 >
                   <Text style={styles.modalCloseText}>✕</Text>
@@ -1122,25 +1231,21 @@ function ReceiptEditor({
 
       {/* Group picker modal */}
       <Modal
-        visible={isDropdownOpen}
+        visible={sheet?.kind === 'groups'}
         transparent
         animationType="fade"
-        onRequestClose={() => setIsDropdownOpen(false)}
+        onRequestClose={closeSheet}
       >
         <TouchableOpacity
           style={styles.modalOverlay}
           accessible={false}
           activeOpacity={1}
-          onPress={() => setIsDropdownOpen(false)}
+          onPress={closeSheet}
         >
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Select group</Text>
-              <PressableScale
-                onPress={() => setIsDropdownOpen(false)}
-                haptic="light"
-                style={styles.modalClose}
-              >
+              <PressableScale onPress={closeSheet} haptic="light" style={styles.modalClose}>
                 <Text style={styles.modalCloseText}>✕</Text>
               </PressableScale>
             </View>
@@ -1176,12 +1281,12 @@ function ReceiptEditor({
 
       {/* Date picker modal */}
       {pendingDate && (
-        <Modal transparent animationType="slide" onRequestClose={() => setPendingDate(null)}>
+        <Modal transparent animationType="slide" onRequestClose={closeSheet}>
           <View style={styles.modalOverlay}>
             <View style={styles.datePickerModal}>
               <View style={styles.datePickerHeader}>
                 <PressableScale
-                  onPress={() => setPendingDate(null)}
+                  onPress={closeSheet}
                   haptic="light"
                   style={styles.datePickerHeaderBtn}
                 >
@@ -1191,7 +1296,7 @@ function ReceiptEditor({
                 <PressableScale
                   onPress={() => {
                     changeEdits({ date: pendingDate.toISOString() });
-                    setPendingDate(null);
+                    closeSheet();
                   }}
                   haptic="light"
                   style={styles.datePickerHeaderBtn}
@@ -1205,7 +1310,7 @@ function ReceiptEditor({
                   value={pendingDate}
                   mode="datetime"
                   display="spinner"
-                  onValueChange={(_, date) => setPendingDate(date)}
+                  onValueChange={(_, date) => setSheet({ kind: 'date', value: date })}
                   maximumDate={new Date()}
                   textColor={theme.ink}
                   accentColor={theme.accent}
@@ -1311,25 +1416,32 @@ const styles = StyleSheet.create({
     borderColor: theme.border,
     paddingHorizontal: 14,
     paddingVertical: 12,
+    ...shadow.sm,
+  },
+  // The row's own height makes the card 48 tall, so a message under it adds to the card and
+  // leaves the row where it is.
+  groupRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: 48,
-    ...shadow.sm,
+    minHeight: 22,
   },
-  groupValue: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  groupValueText: { fontSize: 14, color: theme.ink, fontWeight: '600', letterSpacing: -0.2 },
+  // A name longer than the row ends in an ellipsis; the picker shows it whole.
+  groupValue: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1, marginLeft: 12 },
+  groupValueText: {
+    flexShrink: 1,
+    fontSize: 14,
+    color: theme.ink,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+  },
   fieldValueTextDim: { color: theme.inkFaint, fontWeight: '400' },
   chev: { fontSize: 12, color: theme.inkFaint, marginLeft: 2 },
   mutedHint: { fontSize: 13, color: theme.inkFaint, marginTop: 4 },
-  retryBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: theme.danger,
-  },
-  retryBtnText: { fontSize: 12, color: theme.danger, fontWeight: '600' },
+  currencyWarning: { ...type.label, color: theme.warnText, marginTop: 8 },
+  groupNotice: { fontSize: 12, color: theme.danger, fontWeight: '600', marginTop: 8 },
+  groupRetry: { marginTop: 8 },
+  saveRetry: { marginTop: 16, marginHorizontal: 16 },
 
   paidByCard: {
     backgroundColor: theme.surface,
@@ -1565,7 +1677,9 @@ const styles = StyleSheet.create({
     minWidth: 56,
     textAlign: 'right',
   },
-  balanceWarning: { ...type.label, color: theme.warn, marginTop: 8 },
+  balanceWarning: { ...type.label, color: theme.warnText, marginTop: 8 },
+  // The tax inside the prices is part of the total, not added to it.
+  taxAmountIncluded: { color: theme.inkMuted, fontWeight: '500' },
   summaryActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
   summaryAction: {
     minHeight: 44,
@@ -1575,7 +1689,8 @@ const styles = StyleSheet.create({
     backgroundColor: theme.accentBg,
   },
   summaryActionText: { ...type.label, color: theme.accentInk },
-  previewDisabled: { opacity: 0.4 },
+  // How a control that is disabled looks, as in the sheets' editors.
+  disabled: { opacity: 0.4 },
   photoCard: { height: '78%', maxHeight: '82%' },
   receiptPhoto: { flex: 1, width: '100%', backgroundColor: theme.surfaceAlt },
   summaryTotalLine: {
@@ -1665,15 +1780,17 @@ const styles = StyleSheet.create({
     backgroundColor: theme.surfaceAlt,
   },
   modalCloseText: { fontSize: 13, color: theme.ink, fontWeight: '500' },
+  // A name too long for the row wraps beside the check, which stays in the trailing column.
   groupOption: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 12,
     paddingHorizontal: 20,
     paddingVertical: 16,
   },
   groupOptionSelected: { backgroundColor: theme.accentBg },
-  groupOptionText: { fontSize: 15, color: theme.ink, fontWeight: '500' },
+  groupOptionText: { flexShrink: 1, fontSize: 15, color: theme.ink, fontWeight: '500' },
   groupOptionTextSelected: { color: theme.accent, fontWeight: '600' },
   checkmark: { fontSize: 15, color: theme.accent, fontWeight: '700' },
 

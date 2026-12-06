@@ -5,11 +5,15 @@ import { nextMorningDate } from '@/utils/receipt-morning';
 import {
   adjustmentSchema,
   allocationSchema,
+  applyAllocation,
   groupSchema,
   groupUserSchema,
   itemAssignmentSchema,
+  needsReview,
   receiptSchema,
 } from '@/utils/receipt';
+import { queueScanDelete } from '@/utils/scan-deletes';
+import { readSnapshot, writeSnapshot } from '@/utils/snapshot';
 
 const editorSchema = z.object({
   costs: z.record(z.string(), z.string()),
@@ -26,14 +30,59 @@ const editorSchema = z.object({
 });
 export type ReceiptEdits = z.output<typeof editorSchema>;
 
+// The background scan of the draft's photo. A ready or needs_review result is
+// saved as the draft's receipt instead, so it never appears as a status here.
+// A retake or a retry is a new scan with a new ID.
+// `uploading` and `rejected` are the phone's own, for a photo the backend has no scan of:
+// one it has not accepted yet, and one it answered with a 413, so no upload of that photo
+// gets through. Only another photo, under a new scan, moves a rejected draft on.
+// Bundles from before background scans read no `scan` at all, so after a rollback to
+// one a draft opens there whatever its status.
+const scanSchema = z.object({
+  id: z.uuid(),
+  // When the receipt was first photographed, in the phone's own UTC offset. A retake
+  // keeps it. The backend names it in pushes and dates a receipt with no printed date by it.
+  capturedAt: z.iso.datetime({ offset: true }),
+  status: z.enum(['uploading', 'queued', 'processing', 'unreadable', 'failed', 'rejected']),
+});
+export type DraftScan = z.output<typeof scanSchema>;
+
 const storedDraft = z.object({
   createdAt: z.number(),
   morningDate: z.iso.date().optional(),
-  photoName: z.string().regex(/^photo\.[a-z0-9]{1,10}$/),
+  // A retake is saved under a new name, so screens never show the cached old photo.
+  // Bundles from before background scans accept only `photo.<ext>`, so after a
+  // rollback to one they skip retaken drafts, without deleting them, until the app rolls forward.
+  photoName: z.string().regex(/^photo(?:-[0-9a-f-]{36})?\.[a-z0-9]{1,10}$/),
   receipt: receiptSchema.nullable(),
   edits: editorSchema.nullable(),
+  // Absent from drafts saved before background scans; they get one on their first sync.
+  scan: scanSchema.optional(),
 });
 export type ReceiptDraft = z.output<typeof storedDraft> & { id: string };
+
+const pad = (value: number) => String(value).padStart(2, '0');
+
+// ISO 8601 in the phone's local time with its UTC offset, e.g. 2026-11-28T14:03:12+09:00.
+export function localTimestamp(ms: number) {
+  const date = new Date(ms);
+  const offset = -date.getTimezoneOffset();
+  const sign = offset < 0 ? '-' : '+';
+  const zone = `${sign}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${zone}`
+  );
+}
+
+export function newDraftScan(capturedAt: string): DraftScan {
+  return { id: uuid.v4(), capturedAt, status: 'uploading' };
+}
+
+function photoExtension(source: File) {
+  const extension = source.extension.toLowerCase();
+  return /^\.[a-z0-9]{1,10}$/.test(extension) ? extension : '.jpg';
+}
 
 const activeImports = new Set<string>();
 const root = () => new Directory(Paths.document, 'receipt-inbox');
@@ -52,36 +101,34 @@ function inboxChanged() {
   for (const listener of listeners) listener();
 }
 
-function writeSnapshot(dir: Directory, draft: ReceiptDraft) {
-  const next = new File(dir, 'next.json');
-  next.writeSync(JSON.stringify(draft));
-  // Overwriting a file in place can truncate the only good copy if the app stops.
-  // Keep the last complete version until its replacement is in place.
-  const current = new File(dir, 'draft.json');
-  if (current.exists) current.moveSync(new File(dir, 'previous.json'), { overwrite: true });
-  next.rename('draft.json');
-}
+// A draft's snapshots in its directory: the newest, and the complete one before it.
+const snapshot = { current: 'draft.json', previous: 'previous.json', next: 'next.json' };
 
-export async function createPhotoDraft(uri: string): Promise<ReceiptDraft> {
+// Verification builds pass `scan: false` to keep a simulated offline photo in the
+// inbox until it is opened; every other photo starts its background scan at once.
+export async function createPhotoDraft(
+  uri: string,
+  { scan = true }: { scan?: boolean } = {},
+): Promise<ReceiptDraft> {
   const id = uuid.v4();
   const dir = new Directory(root(), 'import-' + id);
   dir.create({ intermediates: true });
   activeImports.add(id);
   try {
     const source = new File(uri);
-    const extension = source.extension.toLowerCase();
-    const photoName = 'photo' + (/^\.[a-z0-9]{1,10}$/.test(extension) ? extension : '.jpg');
+    const photoName = 'photo' + photoExtension(source);
     const createdAt = Date.now();
-    const draft = {
+    const draft: ReceiptDraft = {
       id,
       photoName,
       createdAt,
       morningDate: nextMorningDate(createdAt),
       receipt: null,
       edits: null,
+      ...(scan && { scan: newDraftScan(localTimestamp(createdAt)) }),
     };
     await source.copy(new File(dir, photoName));
-    writeSnapshot(dir, draft);
+    writeSnapshot(dir, snapshot, draft);
     dir.rename(id);
     inboxChanged();
     return draft;
@@ -95,18 +142,9 @@ export async function createPhotoDraft(uri: string): Promise<ReceiptDraft> {
 
 export function readDraft(id: string): ReceiptDraft | null {
   if (!z.uuid().safeParse(id).success) return null;
-  const dir = directory(id);
-  for (const name of ['draft.json', 'previous.json']) {
-    const file = new File(dir, name);
-    if (file.exists) {
-      try {
-        return { ...storedDraft.parse(JSON.parse(file.textSync())), id };
-      } catch {
-        // Recover the preceding committed edit if the newest snapshot is unreadable.
-      }
-    }
-  }
-  return null;
+  // The preceding committed edit, if the newest snapshot is missing or unreadable.
+  const stored = readSnapshot(directory(id), snapshot, (value) => storedDraft.parse(value));
+  return stored && { ...stored, id };
 }
 
 function readInboxEntry(dir: Directory) {
@@ -118,7 +156,7 @@ function readInboxEntry(dir: Directory) {
   // A stopped app can leave a photo behind either side of the final rename.
   // draft.json is committed only after the asynchronous copy has completed.
   try {
-    if (operation === 'import' && new File(dir, 'draft.json').exists && !directory(id).exists) {
+    if (operation === 'import' && new File(dir, snapshot.current).exists && !directory(id).exists) {
       dir.rename(id);
       return readDraft(id);
     }
@@ -142,15 +180,88 @@ export function listDrafts() {
 
 export function saveDraft(draft: ReceiptDraft) {
   // Never recreate a discarded or submitted draft from a late callback.
-  writeSnapshot(directory(draft.id), draft);
+  writeSnapshot(directory(draft.id), snapshot, draft);
   inboxChanged();
+}
+
+// Puts a retaken photo in the same draft under its new scan. Returns null, and
+// keeps nothing, if the draft was discarded or submitted meanwhile.
+export async function replaceDraftPhoto(
+  id: string,
+  uri: string,
+  scan: DraftScan,
+): Promise<ReceiptDraft | null> {
+  if (!readDraft(id)) return null;
+  const dir = directory(id);
+  const photoName = `photo-${scan.id}${photoExtension(new File(uri))}`;
+  const photo = new File(dir, photoName);
+  await new File(uri).copy(photo);
+  const draft = readDraft(id);
+  if (!draft) {
+    if (photo.exists) photo.delete();
+    return null;
+  }
+  const next: ReceiptDraft = { ...draft, photoName, scan, receipt: null, edits: null };
+  writeSnapshot(dir, snapshot, next);
+  // The snapshot before this one names the photo deleted below. Replace it too, so
+  // neither this bundle nor an older one after a rollback (which rejects the new
+  // name and skips the draft) can open the draft without its photo.
+  writeSnapshot(dir, snapshot, next);
+  inboxChanged();
+  const previous = new File(dir, draft.photoName);
+  try {
+    if (draft.photoName !== photoName && previous.exists) previous.delete();
+  } catch {
+    // The old photo is only wasted space now; it goes with the draft.
+  }
+  return next;
 }
 
 export function removeDraft(id: string) {
   const dir = directory(id);
   if (!dir.exists) return;
+  const scanId = readDraft(id)?.scan?.id;
   // Remove from the inbox before deleting the large photo and the snapshots.
   dir.rename('removed-' + id);
+  if (scanId) {
+    try {
+      // The server forgets the scan, and does not notify about it, once this reaches it.
+      queueScanDelete(scanId);
+    } catch (error) {
+      console.warn('[receipt-inbox] Could not queue the scan delete', error);
+    }
+  }
   inboxChanged();
-  dir.delete();
+  // A listener that lists the inbox may already have finished the removal.
+  if (dir.exists) dir.delete();
+}
+
+export type DraftStatus =
+  'uploading' | 'reading' | 'ready' | 'needs_review' | 'unreadable' | 'failed' | 'rejected';
+
+// Where a draft stands, as the inbox shows it.
+export function draftStatus(draft: ReceiptDraft): DraftStatus {
+  if (draft.receipt) {
+    const { edits } = draft;
+    // Deductions corrected but not recalculated yet still need the person.
+    if (edits?.adjustments && !edits.allocation) return 'needs_review';
+    const current = edits?.allocation
+      ? applyAllocation(draft.receipt, edits.allocation)
+      : draft.receipt;
+    return needsReview(current) ? 'needs_review' : 'ready';
+  }
+  switch (draft.scan?.status) {
+    case undefined:
+    case 'uploading':
+      return 'uploading';
+    case 'queued':
+    case 'processing':
+      return 'reading';
+    case 'unreadable':
+      return 'unreadable';
+    case 'failed':
+      return 'failed';
+    case 'rejected':
+      return 'rejected';
+  }
 }

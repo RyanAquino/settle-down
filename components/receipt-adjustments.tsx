@@ -1,5 +1,6 @@
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { PressableScale } from '@/components/motion';
+import { RetryBox } from '@/components/retry-box';
 import {
   formatMoney,
   type ReceiptAdjustment,
@@ -79,16 +80,20 @@ export default function ReceiptAdjustments({
         </Text>
       )}
       {error && !recalculating && (
-        <PressableScale style={styles.retry} haptic="light" onPress={onRetry} testID="recalculate">
-          <Text style={styles.retryText}>{error} Try again</Text>
-        </PressableScale>
+        <RetryBox
+          style={styles.retry}
+          message={error}
+          action="Try again"
+          onPress={onRetry}
+          testID="recalculate"
+        />
       )}
       {adjustments.map((adjustment, index) => {
         const needsChoice = adjustment.status === 'unresolved';
         return (
           <PressableScale
             key={`${index}-${adjustment.printed_label}`}
-            style={[styles.row, index > 0 && styles.rowDivider]}
+            style={[styles.row, index > 0 && styles.rowDivider, recalculating && styles.disabled]}
             scaleTo={0.99}
             disabled={recalculating}
             onPress={() => onEdit(index)}
@@ -115,7 +120,11 @@ export default function ReceiptAdjustments({
         );
       })}
       <PressableScale
-        style={[styles.add, adjustments.length > 0 && styles.rowDivider]}
+        style={[
+          styles.add,
+          adjustments.length > 0 && styles.rowDivider,
+          recalculating && styles.disabled,
+        ]}
         disabled={recalculating}
         onPress={onAdd}
         testID="add-adjustment"
@@ -147,18 +156,8 @@ const styles = StyleSheet.create({
   },
   eyebrow: { fontSize: 10, fontWeight: '600', color: theme.inkFaint, letterSpacing: 0.6 },
   notice: { ...type.label, color: theme.inkMuted, paddingHorizontal: 14, paddingTop: 4 },
-  noticeAction: { color: theme.warn },
-  retry: {
-    alignSelf: 'flex-start',
-    marginHorizontal: 14,
-    marginTop: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: theme.danger,
-  },
-  retryText: { fontSize: 12, color: theme.danger, fontWeight: '600' },
+  noticeAction: { color: theme.warnText },
+  retry: { marginHorizontal: 14, marginTop: 8 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -186,4 +185,7 @@ const styles = StyleSheet.create({
   amount: { ...type.body, ...type.numeral, fontSize: 15, color: theme.ink },
   add: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 14 },
   addText: { ...type.label, color: theme.accentInk },
+  // The lines cannot be edited while they are recalculated, and look it, as the sheets' disabled
+  // controls do.
+  disabled: { opacity: 0.4 },
 });

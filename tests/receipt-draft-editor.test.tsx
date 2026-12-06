@@ -1,20 +1,31 @@
-import { act, fireEvent, render, screen, userEvent, waitFor } from '@testing-library/react-native';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  userEvent,
+  waitFor,
+  within,
+} from '@testing-library/react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { uuid } from 'expo';
 import { randomUUID } from 'node:crypto';
-import { receiptLeftForLater, setActiveReceiptDraft } from '@/utils/receipt-reminder-lifecycle';
+import { setActiveReceiptDraft } from '@/utils/receipt-reminder-lifecycle';
 import { Alert, Platform, View, ScrollView } from 'react-native';
 import { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import ReceiptDetailsScreen from '@/app/receipt-details';
-import { createPhotoDraft, readDraft, saveDraft } from '@/utils/receipt-inbox';
+import * as inbox from '@/utils/receipt-inbox';
+import { createPhotoDraft, readDraft, saveDraft, subscribeToInbox } from '@/utils/receipt-inbox';
+import { pendingScanDeletes } from '@/utils/scan-deletes';
+import { dismissScanNotifications } from '@/utils/scan-notifications';
 import { samplePhoto, setupInboxFiles } from './support/inbox-files';
 
 jest.mock('expo-file-system', () =>
   jest.requireActual<typeof import('./support/inbox-files')>('./support/inbox-files'),
 );
+jest.mock('@/utils/scan-notifications', () => ({ dismissScanNotifications: jest.fn() }));
 jest.mock('@/utils/receipt-reminder-lifecycle', () => ({
   setActiveReceiptDraft: jest.fn(),
-  receiptLeftForLater: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock('expo-router', () => ({
   useFocusEffect: (effect: () => void) => {
@@ -22,7 +33,17 @@ jest.mock('expo-router', () => ({
     useEffect(effect, [effect]);
   },
   useLocalSearchParams: jest.fn(),
+  // The details alone in their stack.
+  useNavigation: () => ({
+    addListener: () => () => {},
+    getState: () => ({
+      key: 'stack',
+      index: 0,
+      routes: [{ key: 'receipt-details', name: 'receipt-details' }],
+    }),
+  }),
   usePreventRemove: jest.fn(),
+  useRoute: () => ({ key: 'receipt-details' }),
   router: { back: jest.fn(), dismissTo: jest.fn() },
 }));
 jest.mock('react-native-safe-area-context', () => ({
@@ -102,10 +123,7 @@ test('edits, payer and quantity splits reopen from disk and only a confirmed syn
       return Promise.resolve(response(members));
     submitAttempts++;
     if (submitAttempts === 2) return Promise.reject(new TypeError('Network request failed'));
-    return Promise.resolve({
-      ok: submitAttempts === 3,
-      status: submitAttempts === 3 ? 204 : 422,
-    } as Response);
+    return Promise.resolve(new Response(null, { status: submitAttempts === 3 ? 204 : 422 }));
   });
   const user = userEvent.setup();
   const first = await render(<ReceiptDetailsScreen />);
@@ -129,10 +147,16 @@ test('edits, payer and quantity splits reopen from disk and only a confirmed syn
   await user.press(screen.getByTestId('split-add-aya'));
   await user.press(screen.getByTestId('split-add-ren'));
   await user.press(screen.getByTestId('split-done'));
+  // Saving tells the inbox, whose listener keeps the receipt's reminders in step.
+  const inboxChanged = jest.fn();
+  const unsubscribe = subscribeToInbox(inboxChanged);
   await user.press(screen.getByText('Save for later'));
+  unsubscribe();
+  expect(inboxChanged).toHaveBeenCalled();
   expect(router.dismissTo).toHaveBeenCalledWith('/inbox');
   expect(setActiveReceiptDraft).toHaveBeenCalledWith(draft.id);
-  expect(receiptLeftForLater).toHaveBeenCalledTimes(1);
+  // Opening the receipt cleared its own scan-result notification.
+  expect(dismissScanNotifications).toHaveBeenCalledWith([draft.scan?.id]);
   await first.unmount();
 
   const edited = readDraft(draft.id)?.edits;
@@ -188,6 +212,189 @@ test('edits, payer and quantity splits reopen from disk and only a confirmed syn
   });
   expect(readDraft(draft.id)).toBeNull();
   expect(screen.getByTestId('sync-transaction')).toBeDisabled();
+  // The server forgets the scan, and any notification about it goes too.
+  expect(pendingScanDeletes()).toEqual([draft.scan?.id]);
+  expect(dismissScanNotifications).toHaveBeenLastCalledWith([draft.scan?.id]);
+});
+
+// fetch resolves when the headers arrive. This answer's body never does.
+const stalled = () =>
+  Promise.resolve({ ok: true, status: 200, json: () => new Promise(() => {}) } as Response);
+
+test.each([
+  ['the group list', 'groups/', 'Couldn’t load groups.'],
+  ['a group’s members', 'users/', 'Couldn’t refresh group members.'],
+])('%s that never arrives is given up on and can be asked for again', async (_, path, message) => {
+  const draft = { ...(await createPhotoDraft(samplePhoto().uri)), receipt };
+  saveDraft(draft);
+  jest.mocked(useLocalSearchParams).mockReturnValue({ draftId: draft.id });
+  const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation((url) => {
+    if (typeof url !== 'string') throw new Error('Expected a URL');
+    if (url.includes(path)) return stalled();
+    return Promise.resolve(response(url.includes('groups/') ? groups : members));
+  });
+  await render(<ReceiptDetailsScreen />);
+  // Three tries of 15 seconds each, a second and then two apart.
+  await act(() => jest.advanceTimersByTimeAsync(3 * 15_000 + 3000));
+  // What failed, with Retry as a word of its own beside it, never appended to the sentence.
+  const retry = screen.getByTestId('groups-retry');
+  expect(within(retry).getByText(message)).toBeOnTheScreen();
+  expect(within(retry).getByText('Retry')).toBeOnTheScreen();
+  const asked = fetch.mock.calls.length;
+  await userEvent.setup().press(retry);
+  expect(fetch.mock.calls.length).toBeGreaterThan(asked);
+});
+
+test('an edit the phone cannot save says so beside Retry, which saves it again', async () => {
+  const draft = { ...(await createPhotoDraft(samplePhoto().uri)), receipt };
+  saveDraft(draft);
+  jest.mocked(useLocalSearchParams).mockReturnValue({ draftId: draft.id });
+  jest.spyOn(globalThis, 'fetch').mockImplementation((url) => {
+    if (typeof url !== 'string') throw new Error('Expected a URL');
+    return Promise.resolve(response(url.includes('groups/') ? groups : members));
+  });
+  const user = userEvent.setup();
+  await render(<ReceiptDetailsScreen />);
+  await user.press(await screen.findByTestId('paid-by-ren'));
+  expect(screen.queryByTestId('save-retry')).toBeNull();
+  jest.spyOn(inbox, 'saveDraft').mockImplementationOnce(() => {
+    throw new Error('No space left on the device');
+  });
+  await user.press(screen.getByTestId('paid-by-aya'));
+  const retry = screen.getByTestId('save-retry');
+  expect(within(retry).getByText('Couldn’t save your changes.')).toBeOnTheScreen();
+  expect(within(retry).getByText('Retry')).toBeOnTheScreen();
+  expect(readDraft(draft.id)?.edits?.payer).toBe('ren');
+  await user.press(retry);
+  expect(readDraft(draft.id)?.edits?.payer).toBe('aya');
+  expect(screen.queryByTestId('save-retry')).toBeNull();
+});
+
+// A saved draft with its group, payer and every item assigned, which the details open.
+async function openReadyDraft(
+  shop: Partial<Pick<typeof receipt, 'en_shop_name' | 'jp_shop_name'>> = {},
+) {
+  const draft = {
+    ...(await createPhotoDraft(samplePhoto().uri)),
+    receipt: { ...receipt, ...shop },
+    edits: {
+      costs: { 8: '100', 12: '200' },
+      tax: '10',
+      date: receipt.receipt_date.toISOString(),
+      group: groups[1],
+      members,
+      payer: 'ren',
+      assignments: { 8: 'aya', 12: 'ren' },
+    },
+  };
+  saveDraft(draft);
+  jest.mocked(useLocalSearchParams).mockReturnValue({ draftId: draft.id });
+  return draft;
+}
+
+test('a sync that gets no answer says it could not be confirmed and keeps the draft', async () => {
+  const draft = await openReadyDraft();
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation((url) => {
+    if (typeof url !== 'string') throw new Error('Expected a URL');
+    if (url.includes('groups/')) return Promise.resolve(response(groups));
+    if (url.includes('users/')) return Promise.resolve(response(members));
+    // The transaction is sent, and nothing ever comes back.
+    return new Promise<Response>(() => {});
+  });
+  const user = userEvent.setup();
+  await render(<ReceiptDetailsScreen />);
+  await waitFor(() => expect(screen.getByTestId('sync-transaction')).toBeEnabled());
+  await user.press(screen.getByTestId('sync-transaction'));
+  // The backend may make four calls of up to 30 seconds to Settle Up before it answers.
+  await act(() => jest.advanceTimersByTimeAsync(120_000));
+  expect(alert).not.toHaveBeenCalled();
+  await act(() => jest.advanceTimersByTimeAsync(11_000));
+  expect(alert).toHaveBeenCalledWith(
+    'Couldn’t confirm sync',
+    expect.stringContaining('Check your Settle Up group'),
+  );
+  // Sent once: the transaction may have been created.
+  const sent = fetch.mock.calls.filter(
+    ([url]) => typeof url === 'string' && url.includes('transactions/'),
+  );
+  expect(sent).toHaveLength(1);
+  expect(readDraft(draft.id)?.edits).toEqual(draft.edits);
+  expect(screen.getByTestId('sync-transaction')).toBeEnabled();
+});
+
+test('Save for later looks disabled while the receipt is being sent, and only then', async () => {
+  await openReadyDraft();
+  jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  jest.spyOn(globalThis, 'fetch').mockImplementation((url) => {
+    if (typeof url !== 'string') throw new Error('Expected a URL');
+    if (url.includes('groups/')) return Promise.resolve(response(groups));
+    if (url.includes('users/')) return Promise.resolve(response(members));
+    return new Promise<Response>(() => {});
+  });
+  const user = userEvent.setup();
+  await render(<ReceiptDetailsScreen />);
+  await waitFor(() => expect(screen.getByTestId('sync-transaction')).toBeEnabled());
+  const saveForLater = () => screen.getByRole('button', { name: 'Save for later' });
+  expect(saveForLater()).toBeEnabled();
+  expect(saveForLater()).not.toHaveStyle({ opacity: 0.4 });
+  await user.press(screen.getByTestId('sync-transaction'));
+  // Dimmed like the screen's other disabled controls, not a link that does nothing.
+  expect(saveForLater()).toBeDisabled();
+  expect(saveForLater()).toHaveStyle({ opacity: 0.4 });
+  // Unconfirmed after 130 seconds, the receipt can be saved for later again.
+  await act(() => jest.advanceTimersByTimeAsync(131_000));
+  expect(saveForLater()).toBeEnabled();
+  expect(saveForLater()).not.toHaveStyle({ opacity: 0.4 });
+});
+
+test('a receipt without a shop name is named by its date in the alert for its answer', async () => {
+  await openReadyDraft({ en_shop_name: '', jp_shop_name: '' });
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  jest.spyOn(globalThis, 'fetch').mockImplementation((url) => {
+    if (typeof url !== 'string') throw new Error('Expected a URL');
+    if (url.includes('groups/')) return Promise.resolve(response(groups));
+    if (url.includes('users/')) return Promise.resolve(response(members));
+    return Promise.resolve(new Response(null, { status: 503 }));
+  });
+  await render(<ReceiptDetailsScreen />);
+  await waitFor(() => expect(screen.getByTestId('sync-transaction')).toBeEnabled());
+  await userEvent.setup().press(screen.getByTestId('sync-transaction'));
+  expect(alert).toHaveBeenCalledWith(
+    'Couldn’t confirm sync',
+    'Check your Settle Up group before sending your receipt of Jun 20, 2026 again. It may already have been posted.',
+  );
+});
+
+// Both presses arrive before the screen renders again, so the second still finds Sync
+// enabled: only the press handler keeps it from sending a second transaction.
+test('two presses of Sync before the screen renders again send one transaction', async () => {
+  await openReadyDraft();
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  let answer!: (response: Response) => void;
+  const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation((url) => {
+    if (typeof url !== 'string') throw new Error('Expected a URL');
+    if (url.includes('groups/')) return Promise.resolve(response(groups));
+    if (url.includes('users/')) return Promise.resolve(response(members));
+    return new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+  });
+  await render(<ReceiptDetailsScreen />);
+  await waitFor(() => expect(screen.getByTestId('sync-transaction')).toBeEnabled());
+  const sync = screen.getByTestId('sync-transaction');
+  // React renders again only once the outermost act ends.
+  await act(async () => {
+    await fireEvent.press(sync);
+    await fireEvent.press(sync);
+  });
+  const sent = fetch.mock.calls.filter(
+    ([url]) => typeof url === 'string' && url.includes('transactions/'),
+  );
+  expect(sent).toHaveLength(1);
+  await act(() => answer(new Response(null, { status: 201 })));
+  expect(alert).toHaveBeenCalledTimes(1);
+  expect(alert).toHaveBeenCalledWith('Synced', expect.any(String), expect.any(Array));
 });
 
 test('a missing saved group keeps its edits until the user selects another available group', async () => {
@@ -209,11 +416,11 @@ test('a missing saved group keeps its edits until the user selects another avail
   jest
     .spyOn(globalThis, 'fetch')
     .mockResolvedValueOnce(response([groups[0]]))
-    .mockResolvedValueOnce({ ok: false, status: 404 } as Response)
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
     .mockResolvedValueOnce(response(members));
   const user = userEvent.setup();
   await render(<ReceiptDetailsScreen />);
-  await screen.findByText('Couldn’t refresh group members. Retry');
+  await screen.findByText('Couldn’t refresh group members.');
   expect(readDraft(draft.id)?.edits).toEqual(draft.edits);
   expect(screen.getByTestId('sync-transaction')).toBeDisabled();
   await user.press(screen.getByTestId('receipt-group'));
@@ -227,6 +434,53 @@ test('a missing saved group keeps its edits until the user selects another avail
       costs: { 8: '100' },
     }),
   );
+});
+
+test('a share preview that a refreshed roster closes stays closed once every item is assigned again', async () => {
+  const draft = {
+    ...(await createPhotoDraft(samplePhoto().uri)),
+    receipt,
+    edits: {
+      costs: { 8: '100', 12: '200' },
+      tax: '10',
+      date: receipt.receipt_date.toISOString(),
+      group: groups[1],
+      members,
+      payer: 'aya',
+      assignments: { 8: 'aya', 12: 'ren' },
+    },
+  };
+  saveDraft(draft);
+  jest.mocked(useLocalSearchParams).mockReturnValue({ draftId: draft.id });
+  // The members are asked for again on opening, and Ren has left the group meanwhile.
+  let refreshRoster!: () => void;
+  jest.spyOn(globalThis, 'fetch').mockImplementation((url) => {
+    if (typeof url !== 'string') throw new Error('Expected a URL');
+    if (url.includes('groups/')) return Promise.resolve(response(groups));
+    return new Promise((resolve) => {
+      refreshRoster = () => resolve(response([members[0]]));
+    });
+  });
+  const user = userEvent.setup();
+  await render(<ReceiptDetailsScreen />);
+  const preview = () => screen.queryByTestId('share-receipt-breakdown');
+
+  // The saved roster is enough to preview with, before the refreshed one arrives.
+  await user.press(screen.getByTestId('show-my-share'));
+  expect(preview()).toBeOnTheScreen();
+  await waitFor(() => expect(refreshRoster).toBeDefined());
+  await act(() => refreshRoster());
+  // Ren's item is unassigned again, so there is nothing complete to preview.
+  await waitFor(() => expect(readDraft(draft.id)?.edits?.assignments).toEqual({ 8: 'aya' }));
+  expect(preview()).toBeNull();
+  expect(screen.getByTestId('show-my-share')).toBeDisabled();
+
+  // Assigning it completes the receipt, which does not open the preview by itself.
+  await user.press(screen.getByTestId('item-12-assign-aya'));
+  expect(screen.getByTestId('show-my-share')).toBeEnabled();
+  expect(preview()).toBeNull();
+  await user.press(screen.getByTestId('show-my-share'));
+  expect(preview()).toBeOnTheScreen();
 });
 
 test.each([false, true])(

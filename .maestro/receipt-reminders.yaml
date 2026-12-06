@@ -8,7 +8,7 @@ name: Verify real schedules and resume a saved split through submission
     id: verify-offline-reminder-photo
 - assertVisible: 'You.re offline'
 - tapOn: OK
-- assertVisible: Scan receipt, Receipt photo
+- assertVisible: Uploading, Receipt photo
 - tapOn:
     id: verify-read-schedule
 - assertVisible: 'Elapsed requests: 1'
@@ -98,7 +98,9 @@ name: Verify real schedules and resume a saved split through submission
     visible: '.*Ready to scan your saved receipt.*'
     timeout: 30000
 - tapOn: '.*Ready to scan your saved receipt.*'
-- assertVisible: Cranberry juice
+- extendedWaitUntil:
+    visible: Cranberry juice
+    timeout: 30000
 - tapOn:
     id: item-1-assign-ci-alex
 - scrollUntilVisible:

@@ -10,8 +10,10 @@ name: Recover a complete photo from an interrupted inbox import
     id: PXGGridLayout-Info
     index: 0
 - assertVisible: Receipt inbox
-- assertVisible: Scan receipt, Receipt photo
+- assertVisible: Uploading, Receipt photo
 - takeScreenshot: recovered-inbox-photo
-- tapOn: Scan receipt, Receipt photo
-- assertVisible: CI Receipt Shop
+- tapOn: Uploading, Receipt photo
+- extendedWaitUntil:
+    visible: CI Receipt Shop
+    timeout: 30000
 - takeScreenshot: scanned-recovered-photo

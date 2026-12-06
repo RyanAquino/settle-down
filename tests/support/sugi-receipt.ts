@@ -84,9 +84,11 @@ const scan = (costs: number[], discounts: number[]) => ({
   receipt_date: '2026-11-23T15:16:00',
   receipt_image_url: 'https://example.com/sugi.jpg',
   decimal_places: 0,
+  // A line for each rate, then 内消費税等 with the tax of both.
   tax_lines: [
     { rate: 8, taxable_amount: 236, tax_amount: 17 },
     { rate: 10, taxable_amount: 5573, tax_amount: 506 },
+    { rate: null, taxable_amount: null, tax_amount: 523 },
   ],
 });
 

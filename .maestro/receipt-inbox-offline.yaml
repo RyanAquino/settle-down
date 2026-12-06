@@ -1,5 +1,6 @@
 appId: com.ryan.aquino.settledown
 name: Queue an offline photo and scan it after reconnecting
+# Verification builds keep a simulated offline photo in the inbox until it is opened.
 ---
 - launchApp:
     permissions:
@@ -12,8 +13,10 @@ name: Queue an offline photo and scan it after reconnecting
 - assertVisible: You’re offline
 - tapOn: OK
 - assertVisible: Receipt inbox
-- assertVisible: Scan receipt, Receipt photo
+- assertVisible: Uploading, Receipt photo
 - takeScreenshot: offline-photo-in-inbox
-- tapOn: Scan receipt, Receipt photo
-- assertVisible: CI Receipt Shop
+- tapOn: Uploading, Receipt photo
+- extendedWaitUntil:
+    visible: CI Receipt Shop
+    timeout: 30000
 - takeScreenshot: scanned-inbox-photo

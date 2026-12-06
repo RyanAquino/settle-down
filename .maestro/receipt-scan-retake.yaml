@@ -1,0 +1,47 @@
+appId: com.ryan.aquino.settledown
+name: Retake a photo the scan could not read
+# Preset: scan-unreadable-once. The first scan ends unreadable; the retaken photo's scan ends ready.
+---
+- launchApp:
+    permissions:
+      all: allow
+- tapOn:
+    id: pick-receipt
+- extendedWaitUntil:
+    visible:
+      id: PXGGridLayout-Info
+      index: 0
+    timeout: 30000
+- tapOn:
+    id: PXGGridLayout-Info
+    index: 0
+- extendedWaitUntil:
+    visible: Couldn’t read the receipt
+    timeout: 30000
+- assertVisible: Retake the photo with every item, the tax, and the total visible.
+- takeScreenshot: scan-unreadable
+- tapOn:
+    id: retake-receipt-photo
+# The camera opens inside the waiting screen, with Close to keep the original photo.
+- assertVisible: Close
+- tapOn: Close
+- assertVisible: Couldn’t read the receipt
+- tapOn:
+    id: retake-receipt-photo
+- assertVisible: Close
+- takeScreenshot: retake-camera
+- tapOn:
+    id: pick-receipt
+- extendedWaitUntil:
+    visible:
+      id: PXGGridLayout-Info
+      index: 0
+    timeout: 30000
+- tapOn:
+    id: PXGGridLayout-Info
+    index: 0
+- extendedWaitUntil:
+    visible: CI Receipt Shop
+    timeout: 30000
+- assertVisible: Cranberry juice
+- takeScreenshot: retaken-scan-ready
