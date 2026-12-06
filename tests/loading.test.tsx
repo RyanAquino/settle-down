@@ -1,9 +1,16 @@
-import { act, render, screen, userEvent, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, userEvent, waitFor } from '@testing-library/react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { uuid } from 'expo';
 import { randomUUID } from 'node:crypto';
 import NetInfo from '@react-native-community/netinfo';
-import { Alert, StyleSheet, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import {
+  Alert,
+  PixelRatio,
+  StyleSheet,
+  type StyleProp,
+  type TextStyle,
+  type ViewStyle,
+} from 'react-native';
 import {
   createPhotoDraft,
   draftPhotoUri,
@@ -368,6 +375,16 @@ test('the waiting screen offers no Back or Discard while the photo is being read
   expect(screen.queryByRole('button', { name: 'Discard receipt' })).toBeNull();
 });
 
+// The phone lays out the text under the title in some number of lines. iOS measures a wrapped
+// text a pixel taller than its line heights, so two lines come to a fraction over two.
+async function measureLines(text: ReturnType<typeof screen.getByText>, count: number) {
+  const lines = Array.from({ length: count }, () => ({ height: 20.17, width: 300 }));
+  await fireEvent(text, 'textLayout', { nativeEvent: { lines } });
+}
+// The height the text under the title is given, which the photo above it is centred with.
+const roomFor = (text: ReturnType<typeof screen.getByText>) =>
+  StyleSheet.flatten(text.parent?.props.style as StyleProp<ViewStyle>)?.height;
+
 test('the photo keeps the same frame while reading and once the scan fails', async () => {
   await render(<LoadingScreen />);
   await screen.findByText('Reading receipt');
@@ -375,12 +392,23 @@ test('the photo keeps the same frame while reading and once the scan fails', asy
   const frame = (photo: typeof reading) =>
     StyleSheet.flatten(photo.parent?.props.style as StyleProp<ViewStyle>);
   expect(frame(reading)).toMatchObject({ width: 195, height: 260 });
+  const readingText = screen.getByText('You can lock your phone or scan another.');
+  await measureLines(readingText, 1);
+  const readingRoom = roomFor(readingText);
+  const lineHeight = StyleSheet.flatten(
+    readingText.props.style as StyleProp<TextStyle>,
+  )?.lineHeight;
+  expect(readingRoom).toBe(2 * Number(lineHeight) * PixelRatio.getFontScale());
   await act(() => answer('failed'));
   expect(await screen.findByText('Couldn’t finish scanning')).toBeOnTheScreen();
   // The same photo element in the same frame, not a new one in another.
   const failed = screen.getByTestId('receipt-photo');
   expect(failed).toBe(reading);
   expect(frame(failed)).toMatchObject({ width: 195, height: 260 });
+  // Two lines of text below it now, in the same room as the one line before.
+  const failedText = screen.getByText('Your photo is still saved. Try scanning it again.');
+  await measureLines(failedText, 2);
+  expect(roomFor(failedText)).toBe(readingRoom);
 });
 
 // Every way a scan ends without a receipt is laid out alike: a Back button, a title, two
@@ -391,25 +419,36 @@ test('a rejected photo’s screen is laid out like an unreadable and a failed on
   await screen.findByText('Couldn’t read the receipt');
   const style = (element: ReturnType<typeof screen.getByText>) =>
     StyleSheet.flatten(element.props.style as StyleProp<TextStyle>);
+  const detail = () =>
+    screen.getByText(/^(Retake the photo|Your photo is still saved|It’s too large)/);
   const layout = () => ({
     buttons: screen.getAllByRole('button').length,
     title: style(screen.getByText(/^Couldn’t (read the receipt|finish scanning|use this photo)$/)),
-    detail: style(screen.getByText(/^(Retake the photo|Your photo is still saved|It’s too large)/)),
+    detail: style(detail()),
+    detailRoom: roomFor(detail()),
     action: style(
       screen.getByRole('button', { name: /^(Retake photo|Try again|Use another photo)$/ }),
     ),
     discard: style(screen.getByRole('button', { name: 'Discard receipt' })),
   });
+  // The unreadable and rejected texts take two lines, the failed one takes one.
+  await measureLines(detail(), 2);
   const unreadable = layout();
   expect(unreadable.buttons).toBe(3);
-  // Room for two lines whatever the text, so the photo above never moves.
-  expect(unreadable.detail).toMatchObject({ lineHeight: 20, minHeight: 40 });
+  // Room for two lines at the phone's text size whatever the text, so the photo never moves.
+  const lineHeight = Number(unreadable.detail?.lineHeight);
+  expect(unreadable.detailRoom).toBe(2 * lineHeight * PixelRatio.getFontScale());
   await act(() => answer('failed'));
   expect(screen.getByText('Couldn’t finish scanning')).toBeOnTheScreen();
+  await measureLines(detail(), 1);
   expect(layout()).toEqual(unreadable);
   await act(() => answer('rejected'));
   expect(screen.getByText('Couldn’t use this photo')).toBeOnTheScreen();
+  await measureLines(detail(), 2);
   expect(layout()).toEqual(unreadable);
+  // At a large text size a third line is not cut off: the photo moves up to make room.
+  await measureLines(detail(), 3);
+  expect(roomFor(detail())).toBe(3 * lineHeight * PixelRatio.getFontScale());
 });
 
 test.each([false, true])(

@@ -1,4 +1,13 @@
-import { View, Text, StyleSheet, Image, Animated, Easing, Alert } from 'react-native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  Image,
+  Animated,
+  Easing,
+  Alert,
+  useWindowDimensions,
+} from 'react-native';
 import { useLocalSearchParams, router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as Haptics from 'expo-haptics';
@@ -71,6 +80,8 @@ const results: Record<
 // A camera photo is 3:4, so it fills the frame; any other photo is letterboxed.
 const PHOTO_W = 195;
 const PHOTO_H = 260;
+// The text under the title has room for two of these in every state; see Detail.
+const DETAIL_LINE_HEIGHT = 20;
 
 export default function LoadingScreen() {
   const { request } = useLocalSearchParams();
@@ -483,9 +494,7 @@ function ScanProgress({ reading, leaving }: { reading: boolean; leaving: Leaving
       <Entrance delay={120}>
         <Text style={styles.title}>{title}</Text>
       </Entrance>
-      <Entrance delay={180}>
-        <Text style={styles.subtitle}>{detail}</Text>
-      </Entrance>
+      <Detail text={detail} delay={180} />
 
       <View style={styles.footer}>
         {/* 3-step progress */}
@@ -534,9 +543,7 @@ function ScanResult({
       <Entrance delay={60}>
         <Text style={styles.title}>{title}</Text>
       </Entrance>
-      <Entrance delay={120}>
-        <Text style={styles.subtitle}>{detail}</Text>
-      </Entrance>
+      <Detail text={detail} delay={120} />
       <Entrance delay={180} style={styles.footer}>
         <PressableScale
           style={styles.primaryButton}
@@ -556,6 +563,29 @@ function ScanResult({
         </PressableScale>
       </Entrance>
     </>
+  );
+}
+
+// The text under the title, in a box two lines tall in every state, so the photo above never
+// moves when the text changes. The box counts the text's lines instead of taking its measured
+// height: iOS measures a two-line detail a pixel taller than two line heights (40.33 points), and
+// the centred block above would pass that pixel on to the photo. The lines grow with the text
+// size, and a detail that needs a third line at a large size still gets one.
+function Detail({ text, delay }: { text: string; delay: number }) {
+  const { fontScale } = useWindowDimensions();
+  const [lines, setLines] = useState(2);
+  return (
+    <Entrance
+      delay={delay}
+      style={[styles.detail, { height: Math.max(lines, 2) * DETAIL_LINE_HEIGHT * fontScale }]}
+    >
+      <Text
+        style={styles.subtitle}
+        onTextLayout={(event) => setLines(event.nativeEvent.lines.length)}
+      >
+        {text}
+      </Text>
+    </Entrance>
   );
 }
 
@@ -659,14 +689,12 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginBottom: 6,
   },
+  detail: { marginBottom: 28 },
   subtitle: {
     fontSize: 14,
     color: theme.inkMuted,
     textAlign: 'center',
-    marginBottom: 28,
-    lineHeight: 20,
-    // Two lines in every state, so the photo above never moves when the text changes.
-    minHeight: 40,
+    lineHeight: DETAIL_LINE_HEIGHT,
   },
   // The steps and Scan another, or the result's two actions: the same room for both.
   footer: { alignSelf: 'stretch', minHeight: 118 },
