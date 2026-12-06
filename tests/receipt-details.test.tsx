@@ -2,7 +2,7 @@ import { fireEvent, render, screen, userEvent, within } from '@testing-library/r
 import { useLocalSearchParams } from 'expo-router';
 import { uuid } from 'expo';
 import { randomUUID } from 'node:crypto';
-import { Share } from 'react-native';
+import { Share, StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
 import * as api from '@/utils/api';
 import { createPhotoDraft, saveDraft } from '@/utils/receipt-inbox';
 import { receiptSchema } from '@/utils/receipt';
@@ -263,6 +263,28 @@ test('a receipt opens in a group that keeps its currency, and warns in one that 
   expect(screen.getByTestId('receipt-currency-warning')).toHaveTextContent(
     'This receipt is in JPY, but PH 2026 records PHP. Amounts are not converted.',
   );
+});
+
+test('a group name too long for the picker wraps beside its check, which keeps its column', async () => {
+  const office = {
+    id: 'office',
+    name: 'CI Japan Weekend Trip With Everyone From The Office',
+    currency: 'JPY',
+  };
+  await openScanned({ ...lawson, currency: 'JPY' }, [office, ph]);
+  await userEvent.setup().press(screen.getByTestId('receipt-group'));
+  const option = screen.getByTestId('group-office');
+  const style = (element: ReturnType<typeof screen.getByText>): ViewStyle =>
+    StyleSheet.flatten(element.props.style as StyleProp<ViewStyle>) ?? {};
+  const name = style(within(option).getByText(office.name));
+  const check = style(within(option).getByText('✓'));
+  // A text in a row takes up to the row's whole width before what follows it is placed, so
+  // the check of a name that wrapped went past the row's trailing padding, out of the column
+  // the close button and a short name's check share. The name gives way to the check instead,
+  // and keeps a gap from it.
+  expect(Number(name.flexShrink ?? 0) > 0 || Number(name.flex ?? 0) > 0).toBe(true);
+  expect(Number(check.flexShrink ?? 0)).toBe(0);
+  expect(Number(style(option).gap ?? 0) + Number(name.marginRight ?? 0)).toBeGreaterThan(0);
 });
 
 test('a receipt with no known currency opens in the first group, with no warning', async () => {

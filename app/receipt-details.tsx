@@ -1780,15 +1780,17 @@ const styles = StyleSheet.create({
     backgroundColor: theme.surfaceAlt,
   },
   modalCloseText: { fontSize: 13, color: theme.ink, fontWeight: '500' },
+  // A name too long for the row wraps beside the check, which stays in the trailing column.
   groupOption: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 12,
     paddingHorizontal: 20,
     paddingVertical: 16,
   },
   groupOptionSelected: { backgroundColor: theme.accentBg },
-  groupOptionText: { fontSize: 15, color: theme.ink, fontWeight: '500' },
+  groupOptionText: { flexShrink: 1, fontSize: 15, color: theme.ink, fontWeight: '500' },
   groupOptionTextSelected: { color: theme.accent, fontWeight: '600' },
   checkmark: { fontSize: 15, color: theme.accent, fontWeight: '700' },
 
