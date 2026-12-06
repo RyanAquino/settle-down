@@ -58,6 +58,7 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   It opens a saved draft (`draftId`), or inline mock data when `useMockData=true`.
   It uses `useLeaveWhenReopened` too, so a receipt does not keep two details screens in the history, each editing and able to submit it.
   Details that are posting their transaction are the exception: they cannot leave until it is answered (`usePreventRemove`), and once a tap has covered them the receipt can open again, from the inbox or its reminder.
+  Only the screen that posts holds its place: a second details screen holds no request, so Back leaves it while the first still waits for its answer.
   So what is known of a receipt's submission is kept by draft in `utils/receipt-submissions.ts`, not in the screen: every details screen of the receipt shows it being sent, then sent, and none edits it or posts it a second time.
   Its sheets (the group and date pickers, an item's split, a discount or points line, the share preview and the photo) are one `sheet` state, which closes when the screen loses focus.
   A tap can push another receipt over the details at any moment, and React Native keeps a `Modal` up while its screen is only covered, so a sheet left open would show over that other receipt.

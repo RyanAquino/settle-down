@@ -242,6 +242,9 @@ function ReceiptEditor({
   const submission = useSyncExternalStore(subscribeToSubmissions, () => submissionOf(submissionId));
   const isSyncing = submission === 'sending';
   const submitted = submission === 'sent';
+  // Only the screen posting the transaction holds its place in the history until it is
+  // answered. Another screen of the receipt holds no request, and can be left meanwhile.
+  const [posting, setPosting] = useState(false);
   const [groups, setGroups] = useState<SettleUpGroup[]>(edits.group ? [edits.group] : []);
   const [isLoadingGroups, setIsLoadingGroups] = useState(false);
   const [groupsError, setGroupsError] = useState<string | null>(null);
@@ -259,7 +262,7 @@ function ReceiptEditor({
   // sheet is open closes when this screen stops being the one on top.
   useFocusEffect(useCallback(() => () => setSheet(null), []));
   const [assignProgress] = useState(() => new Animated.Value(0));
-  usePreventRemove(isSyncing);
+  usePreventRemove(posting);
 
   const changeEdits = useCallback(
     (patch: Partial<ReceiptEdits>) => {
@@ -543,6 +546,7 @@ function ReceiptEditor({
       );
 
     if (!startSubmission(submissionId)) return;
+    setPosting(true);
     try {
       const payload = {
         purpose: shopInfo.en_shop_name || shopInfo.jp_shop_name || 'Receipt',
@@ -595,6 +599,8 @@ function ReceiptEditor({
         'Couldn’t confirm sync',
         'Check your Settle Up group before trying again. The transaction may already have been posted.',
       );
+    } finally {
+      setPosting(false);
     }
   };
 

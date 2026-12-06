@@ -594,6 +594,23 @@ describe('a receipt opened again while its transaction is being posted', () => {
     await waitFor(() => expect(synced()).toBeDefined());
     expect(screen.getByText('Synced to Settle Up.')).toBeOnTheScreen();
   });
+
+  test('can leave its second details screen, while the screen posting it stays until it is answered', async () => {
+    const { a, b, answer } = await openAgainWhileSending();
+    // The second screen holds no request, so going back leaves it.
+    await userEvent.setup().press(screen.getByLabelText('Back'));
+    expect(history()).toEqual(['index', `details ${a.id}`, `details ${b.id}`]);
+    expect(screen.getByText('Shop B')).toBeOnTheScreen();
+
+    await back();
+    expect(screen.getByText('Syncing…')).toBeOnTheScreen();
+    await userEvent.setup().press(screen.getByLabelText('Back'));
+    expect(history()).toEqual(['index', `details ${a.id}`]);
+    await answer();
+    await waitFor(() => expect(synced()).toBeDefined());
+    await pressOk();
+    expect(history()).toEqual(['index']);
+  });
 });
 
 test('a tap for the receipt on screen reuses its screen, and one for another receipt keeps it underneath', async () => {

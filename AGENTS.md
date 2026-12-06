@@ -42,6 +42,7 @@ Run `npm start` for the Expo dev server, or `npm run ios` / `npm run android` fo
   A receipt's upload screen or details leave the history once the same receipt's details open above them (`useLeaveWhenReopened`), so going back never shows a receipt's details twice.
   Only details opening above does that.
   Details that are posting their transaction cannot leave until it is answered, so a receipt opened again meanwhile has two details screens; its submission is kept by draft (`utils/receipt-submissions.ts`), and the second screen can neither edit the receipt nor send it again.
+  Only the screen that posts holds its place (`usePreventRemove`): the second holds no request, and Back leaves it.
   A tap for a receipt still being read, made while another screen covers its upload screen, puts a second upload screen in the history, and going back before the result is saved passes both.
 - Scans run in the background: `utils/scan-api.ts` talks to the scan routes, and `utils/scan-sync.ts` uploads waiting photos, checks scans being read, saves results into their draft, and deletes the server copy.
   A retake or retry is always a new scan ID.
