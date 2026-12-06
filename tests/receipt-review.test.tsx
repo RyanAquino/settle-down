@@ -212,6 +212,30 @@ test('a correction the server cannot apply keeps the edit, explains why and can 
   await waitFor(() => expect(screen.getByTestId('sync-transaction')).toBeEnabled());
 });
 
+// The review shows the failure beside its Try again, so the failure is not worded as an action too.
+test.each([
+  ['an error', () => Promise.resolve(json({ detail: 'Server error' }, 503))],
+  ['no connection', () => Promise.reject(new TypeError('Network request failed'))],
+])('a recalculation answered with %s says try again once', async (_, answer) => {
+  const fetch = backend(() => json(reconciledAllocation));
+  const user = userEvent.setup();
+  await openWith(reconciledScan);
+  const backendFetch = fetch.getMockImplementation();
+  fetch.mockImplementation((input, init) =>
+    urlOf(input).includes('/receipts/allocations/') ? answer() : backendFetch!(input, init),
+  );
+  await user.press(screen.getByTestId('adjustment-3'));
+  await user.press(screen.getByTestId('adjustment-all-items'));
+  await user.press(screen.getByTestId('adjustment-item-6'));
+  await user.press(screen.getByTestId('adjustment-done'));
+  const retry = await screen.findByTestId('recalculate');
+  const words = within(retry)
+    .getAllByText(/./)
+    .map((text) => String(text.props.children))
+    .join(' ');
+  expect(words.match(/try again/gi)).toEqual(['Try again']);
+});
+
 test('a receipt that does not add up is fixed by adding the line that was missed', async () => {
   const fetch = backend((body) => {
     const lines = body.adjustments as { kind: string; amount: number; item_orders: number[] }[];

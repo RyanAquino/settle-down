@@ -48,12 +48,12 @@ test.each([
   });
 });
 
-test('an answer that is not a recalculation asks to try again', async () => {
+test('an answer that is not a recalculation says the receipt could not be recalculated', async () => {
   jest
     .spyOn(globalThis, 'fetch')
     .mockResolvedValueOnce(new Response('<h1>Server Error (500)</h1>', { status: 500 }))
     .mockResolvedValueOnce(new Response(JSON.stringify({ items: [] })));
-  const again = { error: 'Couldn’t recalculate the receipt. Please try again.' };
+  const again = { error: 'Couldn’t recalculate the receipt.' };
   expect(await recalculate()).toEqual(again);
   expect(await recalculate()).toEqual(again);
 });
@@ -78,7 +78,5 @@ test.each([
   await jest.advanceTimersByTimeAsync(14_999);
   expect(result).toBe('waiting');
   await jest.advanceTimersByTimeAsync(1);
-  expect(result).toEqual({
-    error: 'Couldn’t reach the server. Check your connection and try again.',
-  });
+  expect(result).toEqual({ error: 'Couldn’t reach the server. Check your connection.' });
 });

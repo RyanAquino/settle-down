@@ -178,6 +178,7 @@ The installation ID (`utils/installation.ts`) is a UUID stored once in the docum
   `theme.success` and `theme.warn` are for dots, fills and borders; small text uses `theme.successText` and `theme.warnText`, which keep the 4.5:1 WCAG AA contrast on every surface (`tests/theme.test.ts`).
 - An error that offers its action is a `RetryBox` (`components/retry-box.tsx`): what failed on the left and the action, **Retry** or **Try again**, at the trailing edge, in a box as wide as its card.
   The whole box is the button, and the action is a word of its own, never appended to the message, so a message that wraps leaves no empty end beside it.
+  Its message says what failed and leaves the action to the label ("Couldn’t recalculate the receipt.", never "Please try again."); an alert, which has no action of its own, keeps the full sentence.
   The details screen uses it for the group list, for a change it could not save and for the discounts' recalculation.
   Its group errors sit under the GROUP row, never in it, so the group's name keeps its room and the row stays where it is; a name longer than the row ends in an ellipsis.
 - The status bar is a screen option (`statusBarStyle`), never expo-status-bar's `StatusBar`.

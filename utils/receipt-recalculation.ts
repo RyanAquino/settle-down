@@ -17,7 +17,9 @@ const timeout = 15_000;
 
 // Asks the backend to split the receipt again with the deductions as a person
 // corrected them. The money math stays on the server; this only carries the
-// receipt there and back. Never throws: failures come back as a message.
+// receipt there and back. Never throws: failures come back as a message, which the
+// review shows beside its Try again, so a message says what failed and leaves the
+// action to that label.
 export async function recalculateReceipt(
   apiBaseUrl: string,
   receipt: ReceiptData,
@@ -35,7 +37,7 @@ export async function recalculateReceipt(
       timeout,
     );
   } catch {
-    return { error: 'Couldn’t reach the server. Check your connection and try again.' };
+    return { error: 'Couldn’t reach the server. Check your connection.' };
   }
   if (answer.status === 422) {
     const rejection = rejectionSchema.safeParse(answer.body);
@@ -47,7 +49,7 @@ export async function recalculateReceipt(
   }
   const parsed = allocationSchema.safeParse(answer.body);
   if (!answer.ok || !parsed.success) {
-    return { error: 'Couldn’t recalculate the receipt. Please try again.' };
+    return { error: 'Couldn’t recalculate the receipt.' };
   }
   return { allocation: parsed.data };
 }
