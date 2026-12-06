@@ -80,7 +80,8 @@ export default function ReceiptAdjustments({
       )}
       {error && !recalculating && (
         <PressableScale style={styles.retry} haptic="light" onPress={onRetry} testID="recalculate">
-          <Text style={styles.retryText}>{error} Try again</Text>
+          {/* A no-break space keeps the action whole: a long message wraps before it. */}
+          <Text style={styles.retryText}>{`${error} Try\u00A0again`}</Text>
         </PressableScale>
       )}
       {adjustments.map((adjustment, index) => {
@@ -148,13 +149,15 @@ const styles = StyleSheet.create({
   eyebrow: { fontSize: 10, fontWeight: '600', color: theme.inkFaint, letterSpacing: 0.6 },
   notice: { ...type.label, color: theme.inkMuted, paddingHorizontal: 14, paddingTop: 4 },
   noticeAction: { color: theme.warnText },
+  // The backend's messages are sentences that often take two lines, which a pill's round ends
+  // would squeeze, so the box has small corners that suit one line or two.
   retry: {
     alignSelf: 'flex-start',
     marginHorizontal: 14,
     marginTop: 8,
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 999,
+    borderRadius: theme.radiusSm,
     borderWidth: 1,
     borderColor: theme.danger,
   },

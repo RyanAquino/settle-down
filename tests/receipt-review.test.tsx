@@ -193,6 +193,9 @@ test('a correction the server cannot apply keeps the edit, explains why and can 
       "'スギポイント値引金額' is larger than what its items still cost. Try again",
     ),
   ).toBeOnTheScreen();
+  // A no-break space joins the action's two words, so a message that wraps never parts them.
+  const message = within(screen.getByTestId('recalculate')).getByText(/Try again$/);
+  expect(message.props.children).toMatch(/cost\. Try\u00A0again$/);
   expect(screen.getByTestId('sync-transaction')).toBeDisabled();
   expect(screen.getByTestId('item-printed-price-1')).toHaveTextContent('¥987');
 
