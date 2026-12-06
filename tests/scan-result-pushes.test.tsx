@@ -19,7 +19,7 @@ import { uploadScan } from '@/utils/scan-sync';
 import RootLayout from '../app/_layout';
 import LoadingScreen from '../app/loading';
 import ReceiptDetailsScreen from '../app/receipt-details';
-import { samplePhoto, setupInboxFiles } from './support/inbox-files';
+import { disk, samplePhoto, setupInboxFiles } from './support/inbox-files';
 
 // Scan-result pushes against the app as it runs: the real root layout, notification
 // lifecycle, waiting screen and details screen under the real router. Only the phone
@@ -611,6 +611,32 @@ describe('a receipt opened again while its transaction is being posted', () => {
     await pressOk();
     expect(history()).toEqual(['index']);
   });
+});
+
+// Settle Up took the transaction, but the phone could not remove the receipt's draft, so
+// the inbox still lists it and opens it. Nothing stops a second transaction from being
+// created, so the receipt stays sent for as long as the app runs.
+test('a sent receipt whose draft could not be removed opens again as sent, and is not sent again', async () => {
+  const { a } = await openDetailsOfA();
+  const answer = await syncA();
+  const full = jest.spyOn(disk, 'beforeChange').mockImplementation(() => {
+    throw new Error('No space left on device');
+  });
+  await answer(201);
+  await waitFor(() => expect(synced()).toBeDefined());
+  full.mockRestore();
+  expect(synced()?.[1]).toContain('Couldn’t remove the local draft. Discard it from the inbox.');
+  expect(readDraft(a.id)).not.toBeNull();
+  await pressOk();
+  expect(history()).toEqual(['index']);
+
+  // As the inbox opens a scanned receipt.
+  await act(() => router.push({ pathname: '/receipt-details', params: { draftId: a.id } }));
+  await waitFor(() => expect(screen.getByText('Shop A')).toBeOnTheScreen());
+  expect(screen.getByText('Synced to Settle Up.')).toBeOnTheScreen();
+  expect(screen.getByTestId('sync-transaction')).toBeDisabled();
+  await userEvent.setup().press(screen.getByTestId('sync-transaction'));
+  expect(posted()).toHaveLength(1);
 });
 
 test('a tap for the receipt on screen reuses its screen, and one for another receipt keeps it underneath', async () => {
