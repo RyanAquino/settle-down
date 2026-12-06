@@ -1,4 +1,4 @@
-import { render, screen, userEvent, waitFor, within } from '@testing-library/react-native';
+import { act, render, screen, userEvent, waitFor, within } from '@testing-library/react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { uuid } from 'expo';
 import { randomUUID } from 'node:crypto';
@@ -234,6 +234,41 @@ test.each([
     .map((text) => String(text.props.children))
     .join(' ');
   expect(words.match(/try again/gi)).toEqual(['Try again']);
+});
+
+test('the discount lines look disabled while they are recalculated, and only then', async () => {
+  let answer!: () => void;
+  const fetch = backend(() => json(reconciledAllocation));
+  const backendFetch = fetch.getMockImplementation();
+  fetch.mockImplementation((input, init) =>
+    urlOf(input).includes('/receipts/allocations/')
+      ? new Promise((resolve) => {
+          answer = () => resolve(json(reconciledAllocation));
+        })
+      : backendFetch!(input, init),
+  );
+  const user = userEvent.setup();
+  await openWith(reconciledScan);
+  const controls = () => [
+    ...[0, 1, 2, 3].map((index) => screen.getByTestId(`adjustment-${index}`)),
+    screen.getByTestId('add-adjustment'),
+  ];
+  for (const control of controls()) expect(control).not.toHaveStyle({ opacity: 0.4 });
+  await user.press(screen.getByTestId('adjustment-3'));
+  await user.press(screen.getByTestId('adjustment-all-items'));
+  await user.press(screen.getByTestId('adjustment-item-6'));
+  await user.press(screen.getByTestId('adjustment-done'));
+  expect(await screen.findByText('Recalculating everyone’s share…')).toBeOnTheScreen();
+  for (const control of controls()) {
+    expect(control).toBeDisabled();
+    expect(control).toHaveStyle({ opacity: 0.4 });
+  }
+  await act(() => answer());
+  await waitFor(() => expect(screen.queryByText('Recalculating everyone’s share…')).toBeNull());
+  for (const control of controls()) {
+    expect(control).toBeEnabled();
+    expect(control).not.toHaveStyle({ opacity: 0.4 });
+  }
 });
 
 test('a receipt that does not add up is fixed by adding the line that was missed', async () => {

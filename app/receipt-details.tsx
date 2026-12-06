@@ -682,6 +682,7 @@ function ReceiptEditor({
             <Text style={styles.headerKicker}>RECEIPT</Text>
             {draft && !submitted ? (
               <PressableScale
+                style={isSyncing && styles.disabled}
                 disabled={isSyncing}
                 onPress={() => {
                   // Saving the draft reschedules its reminders through the inbox.
@@ -1086,7 +1087,7 @@ function ReceiptEditor({
               </PressableScale>
             ) : null}
             <PressableScale
-              style={[styles.summaryAction, !canPreview && styles.previewDisabled]}
+              style={[styles.summaryAction, !canPreview && styles.disabled]}
               disabled={!canPreview}
               onPress={() => setSheet({ kind: 'shares' })}
               testID="show-my-share"
@@ -1688,7 +1689,8 @@ const styles = StyleSheet.create({
     backgroundColor: theme.accentBg,
   },
   summaryActionText: { ...type.label, color: theme.accentInk },
-  previewDisabled: { opacity: 0.4 },
+  // How a control that is disabled looks, as in the sheets' editors.
+  disabled: { opacity: 0.4 },
   photoCard: { height: '78%', maxHeight: '82%' },
   receiptPhoto: { flex: 1, width: '100%', backgroundColor: theme.surfaceAlt },
   summaryTotalLine: {

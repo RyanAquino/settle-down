@@ -181,6 +181,7 @@ The installation ID (`utils/installation.ts`) is a UUID stored once in the docum
   Its message says what failed and leaves the action to the label ("Couldn’t recalculate the receipt.", never "Please try again."); an alert, which has no action of its own, keeps the full sentence.
   The details screen uses it for the group list, for a change it could not save and for the discounts' recalculation.
   Its group errors sit under the GROUP row, never in it, so the group's name keeps its room and the row stays where it is; a name longer than the row ends in an ellipsis.
+- A control that is disabled looks it, at `opacity: 0.4`, as the sheets' editors and **Show me my share** do: **Save for later** while the receipt is being sent, and the discount lines with their **Add a discount or points** while they are recalculated.
 - The status bar is a screen option (`statusBarStyle`), never expo-status-bar's `StatusBar`.
   On iOS the top screen of react-native-screens' stack decides the status bar, with the system appearance's style when it sets none, and a `StatusBar` component has no effect; on Android react-native-screens sets it from the same option, and a `StatusBar` would take turns with it.
   The root layout gives every screen a dark one, and a component drawn over black calls `useScreenStatusBar('light')` (`utils/screen-status-bar.ts`) for as long as it is mounted, as the camera does on the home screen and in the waiting screen.

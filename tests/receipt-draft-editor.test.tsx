@@ -323,6 +323,31 @@ test('a sync that gets no answer says it could not be confirmed and keeps the dr
   expect(screen.getByTestId('sync-transaction')).toBeEnabled();
 });
 
+test('Save for later looks disabled while the receipt is being sent, and only then', async () => {
+  await openReadyDraft();
+  jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  jest.spyOn(globalThis, 'fetch').mockImplementation((url) => {
+    if (typeof url !== 'string') throw new Error('Expected a URL');
+    if (url.includes('groups/')) return Promise.resolve(response(groups));
+    if (url.includes('users/')) return Promise.resolve(response(members));
+    return new Promise<Response>(() => {});
+  });
+  const user = userEvent.setup();
+  await render(<ReceiptDetailsScreen />);
+  await waitFor(() => expect(screen.getByTestId('sync-transaction')).toBeEnabled());
+  const saveForLater = () => screen.getByRole('button', { name: 'Save for later' });
+  expect(saveForLater()).toBeEnabled();
+  expect(saveForLater()).not.toHaveStyle({ opacity: 0.4 });
+  await user.press(screen.getByTestId('sync-transaction'));
+  // Dimmed like the screen's other disabled controls, not a link that does nothing.
+  expect(saveForLater()).toBeDisabled();
+  expect(saveForLater()).toHaveStyle({ opacity: 0.4 });
+  // Unconfirmed after 130 seconds, the receipt can be saved for later again.
+  await act(() => jest.advanceTimersByTimeAsync(131_000));
+  expect(saveForLater()).toBeEnabled();
+  expect(saveForLater()).not.toHaveStyle({ opacity: 0.4 });
+});
+
 test('a receipt without a shop name is named by its date in the alert for its answer', async () => {
   await openReadyDraft({ en_shop_name: '', jp_shop_name: '' });
   const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});

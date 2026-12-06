@@ -93,7 +93,7 @@ export default function ReceiptAdjustments({
         return (
           <PressableScale
             key={`${index}-${adjustment.printed_label}`}
-            style={[styles.row, index > 0 && styles.rowDivider]}
+            style={[styles.row, index > 0 && styles.rowDivider, recalculating && styles.disabled]}
             scaleTo={0.99}
             disabled={recalculating}
             onPress={() => onEdit(index)}
@@ -120,7 +120,11 @@ export default function ReceiptAdjustments({
         );
       })}
       <PressableScale
-        style={[styles.add, adjustments.length > 0 && styles.rowDivider]}
+        style={[
+          styles.add,
+          adjustments.length > 0 && styles.rowDivider,
+          recalculating && styles.disabled,
+        ]}
         disabled={recalculating}
         onPress={onAdd}
         testID="add-adjustment"
@@ -181,4 +185,7 @@ const styles = StyleSheet.create({
   amount: { ...type.body, ...type.numeral, fontSize: 15, color: theme.ink },
   add: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 14 },
   addText: { ...type.label, color: theme.accentInk },
+  // The lines cannot be edited while they are recalculated, and look it, as the sheets' disabled
+  // controls do.
+  disabled: { opacity: 0.4 },
 });
