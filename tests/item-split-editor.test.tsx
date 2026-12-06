@@ -82,3 +82,45 @@ test('a checkbox row and a stepper row are one height, so the sheet keeps its pl
     Number(stepperRow.minHeight),
   );
 });
+
+test('a name taller than its row keeps clear of the row’s edges in either kind of row', async () => {
+  const user = userEvent.setup();
+  const name = 'Alexandra Catherine Montgomery-Fitzwilliam of Kyoto Prefecture, Japan';
+  await render(
+    <ItemSplitEditor
+      item={{
+        english_name: 'Onigiri',
+        japanese_name: 'おにぎり',
+        item_order: 1,
+        quantity: 2,
+        cost: 200,
+        discount: 0,
+      }}
+      users={[{ id: 'aya', name }]}
+      currency="JPY"
+      onCancel={jest.fn()}
+      onSave={jest.fn()}
+    />,
+  );
+  const style = (element: ReturnType<typeof screen.getByText>): ViewStyle =>
+    StyleSheet.flatten(element.props.style as StyleProp<ViewStyle>) ?? {};
+  const side = (of: ViewStyle, box: 'padding' | 'margin', edge: 'Top' | 'Bottom') =>
+    Number(of[`${box}${edge}`] ?? of[`${box}Vertical`] ?? of[box] ?? 0);
+  // The space between the name and its row's top or bottom edge, where a separator runs.
+  const room = (edge: 'Top' | 'Bottom') => {
+    const text = screen.getByText(name);
+    const row = style(text.parent!);
+    return (
+      side(row, 'padding', edge) +
+      side(style(text), 'padding', edge) +
+      side(style(text), 'margin', edge)
+    );
+  };
+
+  // A row is as tall as the name once the name needs more than the row's minimum height: at
+  // a large text size, or in three lines beside the stepper. The name then keeps 4 points
+  // above and below it, as every row did before the two kinds were given one height.
+  expect([room('Top'), room('Bottom')]).toEqual([4, 4]);
+  await user.press(screen.getByRole('tab', { name: 'By quantity' }));
+  expect([room('Top'), room('Bottom')]).toEqual([4, 4]);
+});
