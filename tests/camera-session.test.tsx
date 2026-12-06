@@ -19,6 +19,9 @@ jest.mock('expo-camera', () => {
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
+// The session sets its screen's status bar, which needs a screen under the router; the
+// router-level test (screen-status-bar.test.tsx) covers it.
+jest.mock('@/utils/screen-status-bar', () => ({ useScreenStatusBar: () => {} }));
 
 test('the flash button cycles through all three capture modes', async () => {
   const user = userEvent.setup();

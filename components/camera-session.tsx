@@ -1,5 +1,4 @@
 import { CameraView } from 'expo-camera';
-import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
 import {
   Alert,
@@ -13,6 +12,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { PressableScale } from '@/components/motion';
+import { useScreenStatusBar } from '@/utils/screen-status-bar';
 
 const NEXT_FLASH_MODE = { off: 'auto', auto: 'on', on: 'off' } as const;
 
@@ -53,6 +53,8 @@ export function CameraSession({
   const [cameraError, setCameraError] = useState(false);
   const [cameraKey, setCameraKey] = useState(0);
   const insets = useSafeAreaInsets();
+  // The feed and the controls are drawn over black.
+  useScreenStatusBar('light');
 
   useEffect(() => {
     mounted.current = true;
@@ -127,7 +129,6 @@ export function CameraSession({
       accessibilityElementsHidden={!live}
       importantForAccessibility={live ? 'auto' : 'no-hide-descendants'}
     >
-      <StatusBar style="light" />
       <View style={styles.preview} {...(live && pinch.panHandlers)} testID="camera-preview">
         {live && (
           <CameraView
