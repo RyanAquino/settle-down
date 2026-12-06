@@ -28,7 +28,15 @@ jest.mock('expo-router', () => ({
     useEffect(effect, [effect]);
   },
   useLocalSearchParams: jest.fn(),
-  useNavigation: () => ({ addListener: () => () => {} }),
+  // The details alone in their stack.
+  useNavigation: () => ({
+    addListener: () => () => {},
+    getState: () => ({
+      key: 'stack',
+      index: 0,
+      routes: [{ key: 'receipt-details', name: 'receipt-details' }],
+    }),
+  }),
   usePreventRemove: jest.fn(),
   useRoute: () => ({ key: 'receipt-details' }),
   router: { back: jest.fn(), dismissTo: jest.fn() },

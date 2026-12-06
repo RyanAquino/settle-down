@@ -17,7 +17,7 @@ import {
   Animated,
   Easing,
 } from 'react-native';
-import { useFocusEffect, useLocalSearchParams, usePreventRemove, router } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, router } from 'expo-router';
 import {
   useState,
   useEffect,
@@ -209,7 +209,6 @@ function ReceiptEditor({
   reminder: string;
 }) {
   useActiveReceiptDraft(draft?.id);
-  useLeaveWhenReopened(draft?.id);
   const leaveHistory = useLeaveHistory();
   const insets = useSafeAreaInsets();
   // Opening a receipt clears its own scan-result notification, and no other.
@@ -244,7 +243,9 @@ function ReceiptEditor({
   const submitted = submission === 'sent';
   // Only the screen posting the transaction holds its place in the history until it is
   // answered. Another screen of the receipt holds no request, and can be left meanwhile.
+  // Once it is answered, the screen leaves if the receipt's details are above it then.
   const [posting, setPosting] = useState(false);
+  useLeaveWhenReopened(draft?.id, posting);
   const [groups, setGroups] = useState<SettleUpGroup[]>(edits.group ? [edits.group] : []);
   const [isLoadingGroups, setIsLoadingGroups] = useState(false);
   const [groupsError, setGroupsError] = useState<string | null>(null);
@@ -262,7 +263,6 @@ function ReceiptEditor({
   // sheet is open closes when this screen stops being the one on top.
   useFocusEffect(useCallback(() => () => setSheet(null), []));
   const [assignProgress] = useState(() => new Animated.Value(0));
-  usePreventRemove(posting);
 
   const changeEdits = useCallback(
     (patch: Partial<ReceiptEdits>) => {

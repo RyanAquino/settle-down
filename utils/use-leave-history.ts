@@ -12,7 +12,9 @@ export function useLeaveHistory() {
   return useCallback(() => {
     // Aimed at the screen's own navigator, from the screen's own navigation, which adds
     // the screen as the source: the POP then takes this screen. Without a target it
-    // would take the one on top.
+    // would take the one on top. From a screen that has left already, as details that
+    // left with their transaction's answer before its alert's OK, the POP finds no
+    // source, and the navigator it is aimed at takes no screen for it and reports nothing.
     const target = navigation.getState()?.key;
     if (target) navigation.dispatch({ type: 'POP', payload: { count: 1 }, target });
   }, [navigation]);

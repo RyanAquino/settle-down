@@ -57,8 +57,9 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
 - `receipt-details.tsx` is the large screen (~1700 lines).
   It opens a saved draft (`draftId`), or inline mock data when `useMockData=true`.
   It uses `useLeaveWhenReopened` too, so a receipt does not keep two details screens in the history, each editing and able to submit it.
-  Details that are posting their transaction are the exception: they cannot leave until it is answered (`usePreventRemove`), and once a tap has covered them the receipt can open again, from the inbox or its reminder.
+  Details that are posting their transaction are the exception: they cannot leave until it is answered (the hook holds them with `usePreventRemove` while `posting`), and once a tap has covered them the receipt can open again, from the inbox or its reminder.
   Only the screen that posts holds its place: a second details screen holds no request, so Back leaves it while the first still waits for its answer.
+  Once the answer arrives, whatever it is, the screen that posted looks at the history as it is then and leaves if the receipt's details are still above it, so going back never shows them twice; if the second screen was left meanwhile, the first stays as the receipt's only one.
   So what is known of a receipt's submission is kept by draft in `utils/receipt-submissions.ts`, not in the screen: every details screen of the receipt shows it being sent, then sent, and none edits it or posts it a second time.
   Its sheets (the group and date pickers, an item's split, a discount or points line, the share preview and the photo) are one `sheet` state, which closes when the screen loses focus.
   A tap can push another receipt over the details at any moment, and React Native keeps a `Modal` up while its screen is only covered, so a sheet left open would show over that other receipt.
@@ -68,6 +69,7 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   The lists are asked for again by `retryApiCall` (`utils/retry.ts`); the transaction is sent once, since nothing stops a second one from being created.
   The OK of its "Synced" alert takes the details out of the history with `useLeaveHistory`, never `router.back()`: a tap can open another receipt over them while the transaction is being posted or the alert is up, and `router` would close that receipt instead.
   For the same reason each alert that answers the transaction names its receipt, by its shop or else its date: it can come up over another one.
+  Details that left with the answer, from under the receipt's second details screen, are gone before the "Synced" alert's OK, which then does nothing: its `POP` is aimed at their own navigator, which takes no screen for a source it no longer has.
 
 ### Background scans
 

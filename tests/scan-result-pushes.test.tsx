@@ -462,14 +462,18 @@ describe('a sheet left open on a receipt’s details', () => {
   });
 });
 
-// Presses Sync on A's details, and returns what makes the backend answer the transaction.
+// Presses Sync on A's details, and returns what answers the transaction: the backend with
+// a status, or the phone with an error for a request that got no answer.
 async function syncA() {
-  let answer!: (status: number) => void;
+  let answer!: (outcome: number | Error) => void;
   const lists = jest.mocked(globalThis.fetch).getMockImplementation()!;
   jest.mocked(globalThis.fetch).mockImplementation((url, init) =>
     (url as string).includes('/transactions/')
-      ? new Promise((resolve) => {
-          answer = (status) => resolve(new Response(null, { status }));
+      ? new Promise((resolve, reject) => {
+          answer = (outcome) =>
+            outcome instanceof Error
+              ? reject(outcome)
+              : resolve(new Response(null, { status: outcome }));
         })
       : lists(url, init),
   );
@@ -477,7 +481,7 @@ async function syncA() {
   await userEvent.setup().press(screen.getByTestId('sync-transaction'));
   expect(screen.getByText('Syncing…')).toBeOnTheScreen();
   expect(screen.getByText('Sending to Settle Up…')).toBeOnTheScreen();
-  return (status = 204) => act(() => answer(status));
+  return (outcome: number | Error = 204) => act(() => answer(outcome));
 }
 // The transactions sent to the backend.
 const posted = () =>
@@ -557,25 +561,33 @@ describe('the OK of a synced receipt’s alert', () => {
 // The details cannot leave the history while they post their transaction, so a receipt
 // opened again meanwhile, from the inbox or its reminder after a tap covered it, has a
 // second details screen. Nothing stops a second transaction from being created, so that
-// screen must not send one.
+// screen must not send one. Once the first screen has its answer, whatever it is, it
+// leaves the history if the receipt's details are above it then, so going back never
+// shows them a second time.
 describe('a receipt opened again while its transaction is being posted', () => {
-  async function openAgainWhileSending() {
+  // A's details post their transaction, and a tap covers them with B's.
+  async function coverWhileSending() {
     const drafts = await openDetailsOfA();
     const answer = await syncA();
     await tap(push(drafts.b.scanId));
     await waitFor(() => expect(screen.getByText('Shop B')).toBeOnTheScreen());
+    expect(history()).toEqual(['index', `details ${drafts.a.id}`, `details ${drafts.b.id}`]);
+    return { ...drafts, answer };
+  }
+  async function openAgainWhileSending() {
+    const covered = await coverWhileSending();
     // As the inbox opens a scanned receipt.
     await act(() =>
-      router.push({ pathname: '/receipt-details', params: { draftId: drafts.a.id } }),
+      router.push({ pathname: '/receipt-details', params: { draftId: covered.a.id } }),
     );
     await waitFor(() => expect(screen.getByText('Shop A')).toBeOnTheScreen());
     expect(history()).toEqual([
       'index',
-      `details ${drafts.a.id}`,
-      `details ${drafts.b.id}`,
-      `details ${drafts.a.id}`,
+      `details ${covered.a.id}`,
+      `details ${covered.b.id}`,
+      `details ${covered.a.id}`,
     ]);
-    return { ...drafts, answer };
+    return covered;
   }
   const pressSync = () => userEvent.setup().press(screen.getByTestId('sync-transaction'));
 
@@ -591,32 +603,102 @@ describe('a receipt opened again while its transaction is being posted', () => {
 
     await answer();
     await waitFor(() => expect(synced()).toBeDefined());
+    // The details that sent it left the history with the answer.
+    expect(history()).toEqual(['index', `details ${b.id}`, `details ${a.id}`]);
     expect(screen.getByText('Synced to Settle Up.')).toBeOnTheScreen();
     expect(screen.getByTestId('sync-transaction')).toBeDisabled();
     await pressSync();
     expect(posted()).toHaveLength(1);
     expect(alert).toHaveBeenCalledTimes(1);
 
-    // OK takes the details that sent it out of the history, and these stay as sent.
+    // So the OK of their alert takes no screen, and these stay as sent.
+    const errors = jest.spyOn(console, 'error');
     await pressOk();
     expect(history()).toEqual(['index', `details ${b.id}`, `details ${a.id}`]);
+    expect(errors).not.toHaveBeenCalled();
     expect(screen.getByText('Synced to Settle Up.')).toBeOnTheScreen();
     await back();
     expect(screen.getByText('Shop B')).toBeOnTheScreen();
+    await back();
+    expect(screen.getByText('Home')).toBeOnTheScreen();
   });
 
-  test('can be sent from its second details screen once Settle Up refused the first try', async () => {
-    const { answer } = await openAgainWhileSending();
-    await answer(422);
-    await waitFor(() => expect(alert).toHaveBeenCalledWith('Sync failed', expect.any(String)));
+  test.each([
+    ['refused', 422, 'Sync failed'],
+    ['unconfirmed', 503, 'Couldn’t confirm sync'],
+    ['unanswered', new TypeError('Network request failed'), 'Couldn’t confirm sync'],
+  ])('has one details screen left once its first try is %s', async (_, outcome, title) => {
+    const { a, b, answer } = await openAgainWhileSending();
+    await answer(outcome);
+    await waitFor(() =>
+      expect(alert).toHaveBeenCalledWith(title, expect.stringMatching(/\byour Shop A receipt\b/)),
+    );
+    expect(history()).toEqual(['index', `details ${b.id}`, `details ${a.id}`]);
     expect(screen.getByText('Ready to sync.')).toBeOnTheScreen();
-    await pressSync();
-    expect(screen.getByText('Syncing…')).toBeOnTheScreen();
-    expect(posted()).toHaveLength(2);
-    await answer();
-    await waitFor(() => expect(synced()).toBeDefined());
-    expect(screen.getByText('Synced to Settle Up.')).toBeOnTheScreen();
+    await back();
+    expect(history()).toEqual(['index', `details ${b.id}`]);
+    expect(screen.getByText('Shop B')).toBeOnTheScreen();
+    await back();
+    expect(screen.getByText('Home')).toBeOnTheScreen();
+    expect(posted()).toHaveLength(1);
+    expect(alert).toHaveBeenCalledTimes(1);
   });
+
+  // What the history holds when the answer arrives decides, not what happened while the
+  // transaction was being posted: details that are the receipt's only ones by then stay.
+  test.each([
+    ['a tap only covered them', coverWhileSending],
+    [
+      'its second details screen was left',
+      async () => {
+        const drafts = await openAgainWhileSending();
+        await userEvent.setup().press(screen.getByLabelText('Back'));
+        return drafts;
+      },
+    ],
+  ])('keeps the details posting it through a 503 when %s', async (_, setUp) => {
+    const { a, b, answer } = await setUp();
+    expect(history()).toEqual(['index', `details ${a.id}`, `details ${b.id}`]);
+    await answer(503);
+    await waitFor(() =>
+      expect(alert).toHaveBeenCalledWith(
+        'Couldn’t confirm sync',
+        expect.stringMatching(/\byour Shop A receipt\b/),
+      ),
+    );
+    expect(history()).toEqual(['index', `details ${a.id}`, `details ${b.id}`]);
+    expect(screen.getByText('Shop B')).toBeOnTheScreen();
+    await back();
+    expect(history()).toEqual(['index', `details ${a.id}`]);
+    expect(screen.getByText('Ready to sync.')).toBeOnTheScreen();
+    expect(posted()).toHaveLength(1);
+  });
+
+  test.each([
+    ['refused', 422, 'Sync failed'],
+    ['unconfirmed', 503, 'Couldn’t confirm sync'],
+  ])(
+    'can be sent from its second details screen once the first try is %s',
+    async (_, status, title) => {
+      const { b, answer } = await openAgainWhileSending();
+      await answer(status);
+      await waitFor(() =>
+        expect(alert).toHaveBeenCalledWith(title, expect.stringMatching(/\byour Shop A receipt\b/)),
+      );
+      expect(screen.getByText('Ready to sync.')).toBeOnTheScreen();
+      await pressSync();
+      expect(screen.getByText('Syncing…')).toBeOnTheScreen();
+      expect(posted()).toHaveLength(2);
+      await answer();
+      await waitFor(() => expect(synced()).toBeDefined());
+      expect(screen.getByText('Synced to Settle Up.')).toBeOnTheScreen();
+      // Its OK takes the receipt's only details screen, and no other of them is left.
+      await pressOk();
+      expect(history()).toEqual(['index', `details ${b.id}`]);
+      expect(screen.getByText('Shop B')).toBeOnTheScreen();
+      expect(posted()).toHaveLength(2);
+    },
+  );
 
   test('can leave its second details screen, while the screen posting it stays until it is answered', async () => {
     const { a, b, answer } = await openAgainWhileSending();

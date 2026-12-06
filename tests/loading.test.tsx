@@ -55,13 +55,15 @@ jest.mock('expo-router', () => ({
   },
   useLocalSearchParams: jest.fn(),
   useNavigation: () => mockNavigation,
+  usePreventRemove: jest.fn(),
   useRoute: () => ({ key: 'loading' }),
   router: { back: jest.fn(), canGoBack: () => true, replace: jest.fn(), dismissTo: jest.fn() },
 }));
 const mockNavigation = {
   addListener: () => () => {},
   dispatch: jest.fn(),
-  getState: () => ({ key: 'stack' }),
+  // The waiting screen alone in its stack.
+  getState: () => ({ key: 'stack', index: 0, routes: [{ key: 'loading', name: 'loading' }] }),
 };
 jest.mock('@react-native-community/netinfo', () => ({
   __esModule: true,
