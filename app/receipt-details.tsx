@@ -545,6 +545,11 @@ function ReceiptEditor({
         'The items and tax must add up to the scanned total.',
       );
 
+    // A tap can open another receipt over this one while the transaction is being posted,
+    // and the answer's alert then comes up over that receipt, so it names this one.
+    const shop = shopInfo.en_shop_name || shopInfo.jp_shop_name;
+    const named = shop ? `${shop} receipt` : `receipt of ${formatDate(shopInfo.receipt_date)}`;
+
     if (!startSubmission(submissionId)) return;
     setPosting(true);
     try {
@@ -575,11 +580,11 @@ function ReceiptEditor({
       if (!answer.ok) {
         releaseSubmission(submissionId);
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
-        Alert.alert('Sync failed', 'Settle Up rejected the transaction. Please try again.');
+        Alert.alert('Sync failed', `Settle Up rejected your ${named}. Please try again.`);
         return;
       }
       confirmSubmission(submissionId);
-      let message = 'Transaction sent to Settle Up.';
+      let message = `Your ${named} was sent to Settle Up.`;
       if (draft) {
         try {
           removeDraft(draft.id);
@@ -597,7 +602,7 @@ function ReceiptEditor({
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
       Alert.alert(
         'Couldn’t confirm sync',
-        'Check your Settle Up group before trying again. The transaction may already have been posted.',
+        `Check your Settle Up group before sending your ${named} again. It may already have been posted.`,
       );
     } finally {
       setPosting(false);

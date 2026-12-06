@@ -223,10 +223,12 @@ test.each([
 });
 
 // A saved draft with its group, payer and every item assigned, which the details open.
-async function openReadyDraft() {
+async function openReadyDraft(
+  shop: Partial<Pick<typeof receipt, 'en_shop_name' | 'jp_shop_name'>> = {},
+) {
   const draft = {
     ...(await createPhotoDraft(samplePhoto().uri)),
-    receipt,
+    receipt: { ...receipt, ...shop },
     edits: {
       costs: { 8: '100', 12: '200' },
       tax: '10',
@@ -271,6 +273,24 @@ test('a sync that gets no answer says it could not be confirmed and keeps the dr
   expect(sent).toHaveLength(1);
   expect(readDraft(draft.id)?.edits).toEqual(draft.edits);
   expect(screen.getByTestId('sync-transaction')).toBeEnabled();
+});
+
+test('a receipt without a shop name is named by its date in the alert for its answer', async () => {
+  await openReadyDraft({ en_shop_name: '', jp_shop_name: '' });
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  jest.spyOn(globalThis, 'fetch').mockImplementation((url) => {
+    if (typeof url !== 'string') throw new Error('Expected a URL');
+    if (url.includes('groups/')) return Promise.resolve(response(groups));
+    if (url.includes('users/')) return Promise.resolve(response(members));
+    return Promise.resolve(new Response(null, { status: 503 }));
+  });
+  await render(<ReceiptDetailsScreen />);
+  await waitFor(() => expect(screen.getByTestId('sync-transaction')).toBeEnabled());
+  await userEvent.setup().press(screen.getByTestId('sync-transaction'));
+  expect(alert).toHaveBeenCalledWith(
+    'Couldn’t confirm sync',
+    'Check your Settle Up group before sending your receipt of Jun 20, 2026 again. It may already have been posted.',
+  );
 });
 
 // Both presses arrive before the screen renders again, so the second still finds Sync

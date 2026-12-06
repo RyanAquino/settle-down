@@ -67,6 +67,7 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   All three go through `apiRequest`, so none waits without end: a list is given up on after 15 seconds and asked for again, and the transaction after 130, which reports it as unconfirmed like a lost answer (the backend may make four calls of up to 30 seconds to Settle Up before it answers).
   The lists are asked for again by `retryApiCall` (`utils/retry.ts`); the transaction is sent once, since nothing stops a second one from being created.
   The OK of its "Synced" alert takes the details out of the history with `useLeaveHistory`, never `router.back()`: a tap can open another receipt over them while the transaction is being posted or the alert is up, and `router` would close that receipt instead.
+  For the same reason each alert that answers the transaction names its receipt, by its shop or else its date: it can come up over another one.
 
 ### Background scans
 

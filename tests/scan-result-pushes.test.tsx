@@ -490,6 +490,27 @@ const pressOk = () =>
     synced()?.[2]?.[0].onPress?.();
   });
 
+// A tap can open another receipt over the details while their transaction is being
+// posted, and the answer's alert then comes up over that receipt. So it names its own: an
+// unconfirmed try read as the other receipt's would leave this one ready to sync, and its
+// retry would not be a knowing one.
+test.each([
+  [201, 'Synced'],
+  [422, 'Sync failed'],
+  [503, 'Couldn’t confirm sync'],
+])('the alert for a %s says which receipt it is about', async (status, title) => {
+  const { b } = await openDetailsOfA();
+  const answer = await syncA();
+  await tap(push(b.scanId));
+  await waitFor(() => expect(screen.getByText('Shop B')).toBeOnTheScreen());
+  await answer(status);
+  await waitFor(() => expect(alert).toHaveBeenCalled());
+  expect(alert.mock.calls[0].slice(0, 2)).toEqual([
+    title,
+    expect.stringMatching(/\byour Shop A receipt\b/i),
+  ]);
+});
+
 // A sync answers with an alert, whose OK leaves the receipt's details. A tap can put
 // another receipt over those details first: while the transaction is being posted, which
 // can take seconds, or while the alert is up.
