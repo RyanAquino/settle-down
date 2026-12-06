@@ -1106,19 +1106,21 @@ function ReceiptEditor({
         <Text style={styles.footerHint}>
           {submitted
             ? 'Synced to Settle Up.'
-            : readyToSync
-              ? 'Ready to sync.'
-              : reviewing || recalculating
-                ? 'Review the discounts and points.'
-                : !balance && editableItems.length > 0
-                  ? 'Check the receipt amounts.'
-                  : !selectedGroupId
-                    ? 'Pick a group to continue.'
-                    : !rosterVerified && allAssigned && paidByUserId
-                      ? 'Refresh group members to sync.'
-                      : !paidByUserId
-                        ? 'Select who paid.'
-                        : `${editableItems.length - assignedCount} item${editableItems.length - assignedCount === 1 ? '' : 's'} left to assign.`}
+            : isSyncing
+              ? 'Sending to Settle Up…'
+              : readyToSync
+                ? 'Ready to sync.'
+                : reviewing || recalculating
+                  ? 'Review the discounts and points.'
+                  : !balance && editableItems.length > 0
+                    ? 'Check the receipt amounts.'
+                    : !selectedGroupId
+                      ? 'Pick a group to continue.'
+                      : !rosterVerified && allAssigned && paidByUserId
+                        ? 'Refresh group members to sync.'
+                        : !paidByUserId
+                          ? 'Select who paid.'
+                          : `${editableItems.length - assignedCount} item${editableItems.length - assignedCount === 1 ? '' : 's'} left to assign.`}
         </Text>
         <PressableScale
           scaleTo={0.98}

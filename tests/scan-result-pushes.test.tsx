@@ -476,6 +476,7 @@ async function syncA() {
   await waitFor(() => expect(screen.getByTestId('sync-transaction')).toBeEnabled());
   await userEvent.setup().press(screen.getByTestId('sync-transaction'));
   expect(screen.getByText('Syncing…')).toBeOnTheScreen();
+  expect(screen.getByText('Sending to Settle Up…')).toBeOnTheScreen();
   return (status = 204) => act(() => answer(status));
 }
 // The transactions sent to the backend.
@@ -581,6 +582,7 @@ describe('a receipt opened again while its transaction is being posted', () => {
   test('is being sent on its second details screen too, and is sent once', async () => {
     const { a, b, answer } = await openAgainWhileSending();
     expect(screen.getByText('Syncing…')).toBeOnTheScreen();
+    expect(screen.getByText('Sending to Settle Up…')).toBeOnTheScreen();
     expect(screen.getByTestId('sync-transaction')).toBeDisabled();
     await pressSync();
     // Nor can it be edited there while it is on its way.
