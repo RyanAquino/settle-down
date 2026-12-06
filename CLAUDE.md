@@ -45,6 +45,7 @@ Screens hand work to each other with `router.push` or `router.replace`; a receip
   Its copy says the photo is too large or the wrong format, and nothing about how the receipt was framed, because nothing was read.
   Each of the three takes its title, text and action from one table (`results`), and all have a Back button, which leaves the photo in the inbox, and **Discard receipt**, which confirms with the inbox's alert (`utils/discard-draft.ts`).
   The photo keeps one frame in every state, so only the text and actions below it change.
+  The text under the title has room for two lines at the phone's text size (`Detail`), and the actions one room, the steps' own height at that size (`useFooterRoom`), so the photo sits at the same pixels in all five states at the default size and at large ones.
   A notification tap can put another screen on top of it, and `router` acts on the top screen, so it never navigates while covered.
   An upload that fails meanwhile is handled once it is back on top, unless the photo has gone up by then.
   A discard confirmed in its alert after a tap covered the screen takes only this screen out of the history (`useLeaveHistory`), where `router.back()` closed the receipt the tap had opened and left this screen waiting on a draft that was gone.

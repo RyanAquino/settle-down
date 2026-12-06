@@ -82,6 +82,13 @@ const PHOTO_W = 195;
 const PHOTO_H = 260;
 // The text under the title has room for two of these in every state; see Detail.
 const DETAIL_LINE_HEIGHT = 20;
+// The footer's parts, which useFooterRoom adds up: a step's dot, the gap under it and room for
+// its label's one line (12 points, whose line is under 16), then Scan another below the steps.
+const STEP_DOT = 8;
+const STEP_GAP = 8;
+const STEP_LABEL_ROOM = 16;
+const ACTIONS_GAP = 36;
+const BUTTON_HEIGHT = 50;
 
 export default function LoadingScreen() {
   const { request } = useLocalSearchParams();
@@ -488,6 +495,7 @@ function ScanProgress({ reading, leaving }: { reading: boolean; leaving: Leaving
     : reading
       ? 'You can lock your phone or scan another.'
       : 'Sending your photo.';
+  const room = useFooterRoom();
 
   return (
     <>
@@ -496,7 +504,7 @@ function ScanProgress({ reading, leaving }: { reading: boolean; leaving: Leaving
       </Entrance>
       <Detail text={detail} delay={180} />
 
-      <View style={styles.footer}>
+      <View style={[styles.footer, room]}>
         {/* 3-step progress */}
         <Entrance delay={240} style={styles.steps}>
           {scanSteps.map((s) => (
@@ -538,13 +546,14 @@ function ScanResult({
   onDiscard: () => void;
 }) {
   const { title, detail, action, testID, anotherPhoto } = results[result];
+  const room = useFooterRoom();
   return (
     <>
       <Entrance delay={60}>
         <Text style={styles.title}>{title}</Text>
       </Entrance>
       <Detail text={detail} delay={120} />
-      <Entrance delay={180} style={styles.footer}>
+      <Entrance delay={180} style={[styles.footer, room]}>
         <PressableScale
           style={styles.primaryButton}
           haptic="medium"
@@ -587,6 +596,17 @@ function Detail({ text, delay }: { text: string; delay: number }) {
       </Text>
     </Entrance>
   );
+}
+
+// The steps and Scan another, or the result's two actions: the same room for both, so the photo
+// above stays put when a scan ends. It is the steps' own height, since of everything in either
+// footer only the step labels grow with the text size, short of the largest sizes. A fixed room
+// was outgrown by the labels at large sizes, and the photo sat higher while reading.
+function useFooterRoom() {
+  const { fontScale } = useWindowDimensions();
+  return {
+    minHeight: STEP_DOT + STEP_GAP + STEP_LABEL_ROOM * fontScale + ACTIONS_GAP + BUTTON_HEIGHT,
+  };
 }
 
 function StepItem({ label, state }: { label: string; state: StepState }) {
@@ -696,8 +716,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     lineHeight: DETAIL_LINE_HEIGHT,
   },
-  // The steps and Scan another, or the result's two actions: the same room for both.
-  footer: { alignSelf: 'stretch', minHeight: 118 },
+  footer: { alignSelf: 'stretch' },
 
   // 3-dot horizontal stepper
   steps: {
@@ -708,13 +727,13 @@ const styles = StyleSheet.create({
   },
   stepItem: {
     alignItems: 'center',
-    gap: 8,
+    gap: STEP_GAP,
     minWidth: 56,
   },
   stepDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+    width: STEP_DOT,
+    height: STEP_DOT,
+    borderRadius: STEP_DOT / 2,
     backgroundColor: theme.border,
   },
   stepDotDone: {
@@ -743,9 +762,9 @@ const styles = StyleSheet.create({
   },
 
   // One button's height, the tallest thing shown here.
-  waitingActions: { alignSelf: 'stretch', marginTop: 36, minHeight: 50 },
+  waitingActions: { alignSelf: 'stretch', marginTop: ACTIONS_GAP, minHeight: BUTTON_HEIGHT },
   primaryButton: {
-    minHeight: 50,
+    minHeight: BUTTON_HEIGHT,
     paddingHorizontal: 24,
     borderRadius: theme.radius,
     backgroundColor: theme.ink,

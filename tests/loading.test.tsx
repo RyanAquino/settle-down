@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import NetInfo from '@react-native-community/netinfo';
 import {
   Alert,
+  Dimensions,
   PixelRatio,
   StyleSheet,
   type StyleProp,
@@ -411,6 +412,41 @@ test('the photo keeps the same frame while reading and once the scan fails', asy
   const failedText = screen.getByText('Your photo is still saved. Try scanning it again.');
   await measureLines(failedText, 2);
   expect(roomFor(failedText)).toBe(readingRoom);
+});
+
+// The phone's text size, as iOS reports a change of it in Settings.
+function setFontScale(fontScale: number) {
+  Dimensions.set({
+    window: { ...Dimensions.get('window'), fontScale },
+    screen: { ...Dimensions.get('screen'), fontScale },
+  });
+}
+// The room under the text: the steps and Scan another while reading, or a result's two actions.
+const footerRoom = (footer: ReturnType<typeof screen.getByTestId> | null | undefined) =>
+  StyleSheet.flatten(footer?.props.style as StyleProp<ViewStyle>)?.minHeight;
+
+test('the actions under the photo keep one room in every state, which grows with the text', async () => {
+  const fontScale = PixelRatio.getFontScale();
+  try {
+    await render(<LoadingScreen />);
+    await screen.findByText('Reading receipt');
+    // Scan another, in the room kept for it under the steps.
+    const reading = () =>
+      footerRoom(screen.getByTestId('scan-another-receipt').parent?.parent?.parent);
+    const large = reading();
+    await act(() => setFontScale(1));
+    const regular = reading();
+    // The step labels grow with the text, so the room grows with them, or the photo would rise.
+    expect(large).toBeGreaterThan(Number(regular));
+    await act(() => answer('failed'));
+    expect(await screen.findByText('Couldn’t finish scanning')).toBeOnTheScreen();
+    const failed = () => footerRoom(screen.getByTestId('retry-receipt-scan').parent);
+    expect(failed()).toBe(regular);
+    await act(() => setFontScale(fontScale));
+    expect(failed()).toBe(large);
+  } finally {
+    setFontScale(fontScale);
+  }
 });
 
 // Every way a scan ends without a receipt is laid out alike: a Back button, a title, two
