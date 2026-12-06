@@ -1,5 +1,6 @@
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { PressableScale } from '@/components/motion';
+import { RetryBox } from '@/components/retry-box';
 import {
   formatMoney,
   type ReceiptAdjustment,
@@ -79,10 +80,13 @@ export default function ReceiptAdjustments({
         </Text>
       )}
       {error && !recalculating && (
-        <PressableScale style={styles.retry} haptic="light" onPress={onRetry} testID="recalculate">
-          {/* A no-break space keeps the action whole: a long message wraps before it. */}
-          <Text style={styles.retryText}>{`${error} Try\u00A0again`}</Text>
-        </PressableScale>
+        <RetryBox
+          style={styles.retry}
+          message={error}
+          action="Try again"
+          onPress={onRetry}
+          testID="recalculate"
+        />
       )}
       {adjustments.map((adjustment, index) => {
         const needsChoice = adjustment.status === 'unresolved';
@@ -149,19 +153,7 @@ const styles = StyleSheet.create({
   eyebrow: { fontSize: 10, fontWeight: '600', color: theme.inkFaint, letterSpacing: 0.6 },
   notice: { ...type.label, color: theme.inkMuted, paddingHorizontal: 14, paddingTop: 4 },
   noticeAction: { color: theme.warnText },
-  // The backend's messages are sentences that often take two lines, which a pill's round ends
-  // would squeeze, so the box has small corners that suit one line or two.
-  retry: {
-    alignSelf: 'flex-start',
-    marginHorizontal: 14,
-    marginTop: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: theme.radiusSm,
-    borderWidth: 1,
-    borderColor: theme.danger,
-  },
-  retryText: { fontSize: 12, color: theme.danger, fontWeight: '600' },
+  retry: { marginHorizontal: 14, marginTop: 8 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',

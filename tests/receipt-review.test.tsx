@@ -196,14 +196,12 @@ test('a correction the server cannot apply keeps the edit, explains why and can 
   await user.press(screen.getByTestId('adjustment-item-6'));
   await user.press(screen.getByTestId('adjustment-done'));
 
+  // The server's sentence, with Try again as a word of its own beside it.
+  const retry = await screen.findByTestId('recalculate');
   expect(
-    await screen.findByText(
-      "'スギポイント値引金額' is larger than what its items still cost. Try again",
-    ),
+    within(retry).getByText("'スギポイント値引金額' is larger than what its items still cost."),
   ).toBeOnTheScreen();
-  // A no-break space joins the action's two words, so a message that wraps never parts them.
-  const message = within(screen.getByTestId('recalculate')).getByText(/Try again$/);
-  expect(message.props.children).toMatch(/cost\. Try\u00A0again$/);
+  expect(within(retry).getByText('Try again')).toBeOnTheScreen();
   expect(screen.getByTestId('sync-transaction')).toBeDisabled();
   expect(screen.getByTestId('item-printed-price-1')).toHaveTextContent('¥987');
 

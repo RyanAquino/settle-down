@@ -34,6 +34,7 @@ import * as Haptics from 'expo-haptics';
 import VerifyReminderDelivery from '@/components/verify-reminder-delivery';
 import { theme, shadow, type, buildUserColorMap, initialFor } from '@/utils/theme';
 import { Entrance, PressableScale } from '@/components/motion';
+import { RetryBox } from '@/components/retry-box';
 import ItemSplitEditor from '@/components/item-split-editor';
 import ReceiptAdjustmentEditor from '@/components/receipt-adjustment-editor';
 import ReceiptAdjustments from '@/components/receipt-adjustments';
@@ -713,29 +714,19 @@ function ReceiptEditor({
         </Entrance>
 
         {saveFailed && (
-          <PressableScale style={styles.retryBtn} onPress={() => changeEdits({})}>
-            <Text style={styles.retryBtnText}>Couldn’t save your changes. Tap to retry.</Text>
-          </PressableScale>
+          <RetryBox
+            style={styles.saveRetry}
+            message="Couldn’t save your changes."
+            action="Retry"
+            onPress={() => changeEdits({})}
+            testID="save-retry"
+          />
         )}
 
         {/* Group — compact single-line pill card */}
         <Entrance delay={70} style={styles.groupCard}>
           <View style={styles.groupRow}>
             <Text style={styles.eyebrow}>GROUP</Text>
-            {!apiBaseUrl && (
-              <Text style={styles.retryBtnText}>This build is missing its backend URL.</Text>
-            )}
-            {groupsError && (
-              <PressableScale
-                style={styles.retryBtn}
-                haptic="light"
-                onPress={() => {
-                  void fetchSettleUpGroups(false);
-                }}
-              >
-                <Text style={styles.retryBtnText}>{groupsError} Retry</Text>
-              </PressableScale>
-            )}
             {isLoadingGroups && !edits.group ? (
               <ActivityIndicator size="small" color={theme.ink} />
             ) : (
@@ -748,6 +739,7 @@ function ReceiptEditor({
               >
                 <Text
                   style={[styles.groupValueText, groups.length === 0 && styles.fieldValueTextDim]}
+                  numberOfLines={1}
                 >
                   {edits.group ? getSelectedGroupName() : 'No groups'}
                 </Text>
@@ -755,6 +747,21 @@ function ReceiptEditor({
               </PressableScale>
             )}
           </View>
+          {/* Under the row, so the group's name keeps its room and the row never moves. */}
+          {!apiBaseUrl && (
+            <Text style={styles.groupNotice}>This build is missing its backend URL.</Text>
+          )}
+          {groupsError && (
+            <RetryBox
+              style={styles.groupRetry}
+              message={groupsError}
+              action="Retry"
+              onPress={() => {
+                void fetchSettleUpGroups(false);
+              }}
+              testID="groups-retry"
+            />
+          )}
           {otherCurrency && edits.group && (
             <Text testID="receipt-currency-warning" style={styles.currencyWarning}>
               This receipt is in {otherCurrency}, but {edits.group.name} records {currency}. Amounts
@@ -1408,25 +1415,32 @@ const styles = StyleSheet.create({
     borderColor: theme.border,
     paddingHorizontal: 14,
     paddingVertical: 12,
-    justifyContent: 'center',
-    minHeight: 48,
     ...shadow.sm,
   },
-  groupRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  groupValue: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  groupValueText: { fontSize: 14, color: theme.ink, fontWeight: '600', letterSpacing: -0.2 },
+  // The row's own height makes the card 48 tall, so a message under it adds to the card and
+  // leaves the row where it is.
+  groupRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: 22,
+  },
+  // A name longer than the row ends in an ellipsis; the picker shows it whole.
+  groupValue: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1, marginLeft: 12 },
+  groupValueText: {
+    flexShrink: 1,
+    fontSize: 14,
+    color: theme.ink,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+  },
   fieldValueTextDim: { color: theme.inkFaint, fontWeight: '400' },
   chev: { fontSize: 12, color: theme.inkFaint, marginLeft: 2 },
   mutedHint: { fontSize: 13, color: theme.inkFaint, marginTop: 4 },
   currencyWarning: { ...type.label, color: theme.warnText, marginTop: 8 },
-  retryBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: theme.danger,
-  },
-  retryBtnText: { fontSize: 12, color: theme.danger, fontWeight: '600' },
+  groupNotice: { fontSize: 12, color: theme.danger, fontWeight: '600', marginTop: 8 },
+  groupRetry: { marginTop: 8 },
+  saveRetry: { marginTop: 16, marginHorizontal: 16 },
 
   paidByCard: {
     backgroundColor: theme.surface,

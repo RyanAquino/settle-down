@@ -1,4 +1,12 @@
-import { act, fireEvent, render, screen, userEvent, waitFor } from '@testing-library/react-native';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  userEvent,
+  waitFor,
+  within,
+} from '@testing-library/react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { uuid } from 'expo';
 import { randomUUID } from 'node:crypto';
@@ -6,6 +14,7 @@ import { setActiveReceiptDraft } from '@/utils/receipt-reminder-lifecycle';
 import { Alert, Platform, View, ScrollView } from 'react-native';
 import { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import ReceiptDetailsScreen from '@/app/receipt-details';
+import * as inbox from '@/utils/receipt-inbox';
 import { createPhotoDraft, readDraft, saveDraft, subscribeToInbox } from '@/utils/receipt-inbox';
 import { pendingScanDeletes } from '@/utils/scan-deletes';
 import { dismissScanNotifications } from '@/utils/scan-notifications';
@@ -213,13 +222,13 @@ const stalled = () =>
   Promise.resolve({ ok: true, status: 200, json: () => new Promise(() => {}) } as Response);
 
 test.each([
-  ['the group list', 'groups/', 'Couldn’t load groups. Retry'],
-  ['a group’s members', 'users/', 'Couldn’t refresh group members. Retry'],
+  ['the group list', 'groups/', 'Couldn’t load groups.'],
+  ['a group’s members', 'users/', 'Couldn’t refresh group members.'],
 ])('%s that never arrives is given up on and can be asked for again', async (_, path, message) => {
   const draft = { ...(await createPhotoDraft(samplePhoto().uri)), receipt };
   saveDraft(draft);
   jest.mocked(useLocalSearchParams).mockReturnValue({ draftId: draft.id });
-  jest.spyOn(globalThis, 'fetch').mockImplementation((url) => {
+  const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation((url) => {
     if (typeof url !== 'string') throw new Error('Expected a URL');
     if (url.includes(path)) return stalled();
     return Promise.resolve(response(url.includes('groups/') ? groups : members));
@@ -227,7 +236,38 @@ test.each([
   await render(<ReceiptDetailsScreen />);
   // Three tries of 15 seconds each, a second and then two apart.
   await act(() => jest.advanceTimersByTimeAsync(3 * 15_000 + 3000));
-  expect(screen.getByText(message)).toBeOnTheScreen();
+  // What failed, with Retry as a word of its own beside it, never appended to the sentence.
+  const retry = screen.getByTestId('groups-retry');
+  expect(within(retry).getByText(message)).toBeOnTheScreen();
+  expect(within(retry).getByText('Retry')).toBeOnTheScreen();
+  const asked = fetch.mock.calls.length;
+  await userEvent.setup().press(retry);
+  expect(fetch.mock.calls.length).toBeGreaterThan(asked);
+});
+
+test('an edit the phone cannot save says so beside Retry, which saves it again', async () => {
+  const draft = { ...(await createPhotoDraft(samplePhoto().uri)), receipt };
+  saveDraft(draft);
+  jest.mocked(useLocalSearchParams).mockReturnValue({ draftId: draft.id });
+  jest.spyOn(globalThis, 'fetch').mockImplementation((url) => {
+    if (typeof url !== 'string') throw new Error('Expected a URL');
+    return Promise.resolve(response(url.includes('groups/') ? groups : members));
+  });
+  const user = userEvent.setup();
+  await render(<ReceiptDetailsScreen />);
+  await user.press(await screen.findByTestId('paid-by-ren'));
+  expect(screen.queryByTestId('save-retry')).toBeNull();
+  jest.spyOn(inbox, 'saveDraft').mockImplementationOnce(() => {
+    throw new Error('No space left on the device');
+  });
+  await user.press(screen.getByTestId('paid-by-aya'));
+  const retry = screen.getByTestId('save-retry');
+  expect(within(retry).getByText('Couldn’t save your changes.')).toBeOnTheScreen();
+  expect(within(retry).getByText('Retry')).toBeOnTheScreen();
+  expect(readDraft(draft.id)?.edits?.payer).toBe('ren');
+  await user.press(retry);
+  expect(readDraft(draft.id)?.edits?.payer).toBe('aya');
+  expect(screen.queryByTestId('save-retry')).toBeNull();
 });
 
 // A saved draft with its group, payer and every item assigned, which the details open.
@@ -355,7 +395,7 @@ test('a missing saved group keeps its edits until the user selects another avail
     .mockResolvedValueOnce(response(members));
   const user = userEvent.setup();
   await render(<ReceiptDetailsScreen />);
-  await screen.findByText('Couldn’t refresh group members. Retry');
+  await screen.findByText('Couldn’t refresh group members.');
   expect(readDraft(draft.id)?.edits).toEqual(draft.edits);
   expect(screen.getByTestId('sync-transaction')).toBeDisabled();
   await user.press(screen.getByTestId('receipt-group'));

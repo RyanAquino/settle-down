@@ -176,6 +176,10 @@ The installation ID (`utils/installation.ts`) is a UUID stored once in the docum
 - Design tokens (`theme`, `shadow`, `type`, `motion`) and the per-user color helpers are in `utils/theme.ts`.
   Use `buildUserColorMap` (colors assigned by index, so they're always distinct) for a known member list.
   `theme.success` and `theme.warn` are for dots, fills and borders; small text uses `theme.successText` and `theme.warnText`, which keep the 4.5:1 WCAG AA contrast on every surface (`tests/theme.test.ts`).
+- An error that offers its action is a `RetryBox` (`components/retry-box.tsx`): what failed on the left and the action, **Retry** or **Try again**, at the trailing edge, in a box as wide as its card.
+  The whole box is the button, and the action is a word of its own, never appended to the message, so a message that wraps leaves no empty end beside it.
+  The details screen uses it for the group list, for a change it could not save and for the discounts' recalculation.
+  Its group errors sit under the GROUP row, never in it, so the group's name keeps its room and the row stays where it is; a name longer than the row ends in an ellipsis.
 - The status bar is a screen option (`statusBarStyle`), never expo-status-bar's `StatusBar`.
   On iOS the top screen of react-native-screens' stack decides the status bar, with the system appearance's style when it sets none, and a `StatusBar` component has no effect; on Android react-native-screens sets it from the same option, and a `StatusBar` would take turns with it.
   The root layout gives every screen a dark one, and a component drawn over black calls `useScreenStatusBar('light')` (`utils/screen-status-bar.ts`) for as long as it is mounted, as the camera does on the home screen and in the waiting screen.

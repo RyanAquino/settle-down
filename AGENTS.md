@@ -73,6 +73,8 @@ Run `npm start` for the Expo dev server, or `npm run ios` / `npm run android` fo
 
 Use `@/` for imports from the repository root. Reuse design tokens and member colors from `utils/theme.ts` and the React Native Animated primitives in `components/motion.tsx`. Keep Jest tests in `tests/` so Expo Router only discovers screens and layouts in `app/`.
 
+Show an error that offers an action with `RetryBox` (`components/retry-box.tsx`): the message on the left and the action at the trailing edge, never appended to the message.
+
 Device bundles are compiled by the React Compiler, and Jest compiles the app the same way (`tests/support/jest-transform.cjs`).
 A compiled component renders again only what depends on a prop, state or context that changed.
 A value from `useSyncExternalStore` counts only where it is used, and whatever a `FlatList` row reads outside `data` goes in `extraData`.
