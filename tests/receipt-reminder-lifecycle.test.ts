@@ -61,6 +61,7 @@ const notification: Notifications.Notification = {
       categoryIdentifier: null,
       threadIdentifier: null,
       sound: 'default',
+      image: null,
     },
   },
   date: 123,
