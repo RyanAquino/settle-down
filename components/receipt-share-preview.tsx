@@ -33,6 +33,7 @@ export default function ReceiptSharePreview({
       [
         `${share.user.name} · Estimated share ${money(share.total)}`,
         ...share.lines.map((line) => `• ${itemLabel(line)} · ${money(line.amount)}`),
+        ...(share.charges ? [`Charges · ${money(share.charges)}`] : []),
         taxIncluded ? taxLabel : `${taxLabel} · ${money(share.taxAmount)}`,
         ...(share.rounding ? [`Rounding · ${money(share.rounding)}`] : []),
       ].join('\n'),
@@ -87,6 +88,12 @@ export default function ReceiptSharePreview({
                           <Text style={styles.label}>{money(line.amount)}</Text>
                         </View>
                       ))}
+                      {!!share.charges && (
+                        <View style={styles.row}>
+                          <Text style={styles.muted}>Charges</Text>
+                          <Text style={styles.label}>{money(share.charges)}</Text>
+                        </View>
+                      )}
                       <View style={styles.row}>
                         <Text style={styles.muted}>{taxLabel}</Text>
                         {!taxIncluded && <Text style={styles.label}>{money(share.taxAmount)}</Text>}

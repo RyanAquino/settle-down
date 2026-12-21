@@ -1,12 +1,20 @@
-import { render, screen, userEvent, waitFor, within } from '@testing-library/react-native';
+import {
+  fireEvent,
+  render,
+  screen,
+  userEvent,
+  waitFor,
+  within,
+} from '@testing-library/react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { uuid } from 'expo';
 import { randomUUID } from 'node:crypto';
-import { Alert } from 'react-native';
+import { Alert, Share } from 'react-native';
 import ReceiptDetailsScreen from '@/app/receipt-details';
 import { readReceipt } from '@/utils/receipt';
 import { createPhotoDraft, readDraft, saveDraft } from '@/utils/receipt-inbox';
 import { samplePhoto, setupInboxFiles } from './support/inbox-files';
+import { listPrices as manamPrices, reconciledScan as manamScan } from './support/manam-receipt';
 import {
   finalCosts,
   mismatchScan,
@@ -55,12 +63,13 @@ const urlOf = (input: string | URL | Request) =>
 const bodyOf = (init: RequestInit | undefined): unknown =>
   JSON.parse(typeof init?.body === 'string' ? init.body : 'null');
 
-// The backend: one JPY group of two, and a recalculation endpoint per test.
-function backend(allocate: (body: Record<string, unknown>) => Response) {
+// The backend: one group of two, in yen unless a test says otherwise, and a
+// recalculation endpoint per test.
+function backend(allocate: (body: Record<string, unknown>) => Response, currency = 'JPY') {
   return jest.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
     const url = urlOf(input);
     if (url.includes('/settle-up/groups/'))
-      return Promise.resolve(json({ items: [{ id: 'home', name: 'Home', currency: 'JPY' }] }));
+      return Promise.resolve(json({ items: [{ id: 'home', name: 'Home', currency }] }));
     if (url.includes('/settle-up/users/'))
       return Promise.resolve(
         json({
@@ -249,4 +258,65 @@ test('placed lines and their recalculation reopen from the inbox', async () => {
   await render(<ReceiptDetailsScreen />);
   expect(await screen.findByTestId('item-cost-3')).toHaveDisplayValue('1809');
   expect(screen.queryByText('Choose items')).toBeNull();
+});
+
+test('a service charge spread over the items leaves each line at its printed price and is split with them', async () => {
+  const fetch = backend(() => json(null, 500), 'PHP');
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  const share = jest
+    .spyOn(Share, 'share')
+    .mockResolvedValue({ action: Share.sharedAction, activityType: undefined });
+  const user = userEvent.setup();
+  await openWith(manamScan);
+
+  manamPrices.forEach((price, index) =>
+    expect(screen.getByTestId(`item-cost-${index + 1}`)).toHaveDisplayValue(String(price)),
+  );
+  expect(screen.getByTestId('receipt-subtotal')).toHaveTextContent('₱1,700');
+  expect(screen.getByTestId('receipt-charges')).toHaveTextContent('₱129.02');
+  expect(screen.getByText('Tax included')).toBeOnTheScreen();
+  expect(screen.getByTestId('receipt-total')).toHaveTextContent('₱1,829.02');
+
+  await user.press(screen.getByTestId('item-1-split'));
+  expect(screen.getByText('₱430')).toBeOnTheScreen();
+  await user.press(screen.getByTestId('split-cancel'));
+
+  for (const order of [1, 3]) await user.press(screen.getByTestId(`item-${order}-assign-aya`));
+  for (const order of [2, 4, 5]) await user.press(screen.getByTestId(`item-${order}-assign-ren`));
+  await user.press(screen.getByTestId('paid-by-aya'));
+
+  await user.press(screen.getByTestId('show-my-share'));
+  await user.press(screen.getByTestId('share-member-aya'));
+  expect(screen.getByText('₱688.57')).toBeOnTheScreen();
+  expect(screen.getByText('₱430')).toBeOnTheScreen();
+  expect(screen.getByText('₱210')).toBeOnTheScreen();
+  expect(screen.getByText('₱48.57')).toBeOnTheScreen();
+  expect(screen.queryByText('Rounding')).toBeNull();
+  await user.press(screen.getByTestId('share-receipt-breakdown'));
+  const [{ message }] = share.mock.calls[0];
+  expect(message).toContain('Aya · Estimated share ₱688.57');
+  expect(message).toContain('• House Tapa · ₱430');
+  expect(message).toContain('Charges · ₱48.57');
+  await user.press(screen.getByRole('button', { name: 'Close' }));
+
+  // A corrected price keeps the line's share of the charge.
+  await fireEvent.changeText(screen.getByTestId('item-cost-1'), '431');
+  expect(screen.getByTestId('sync-transaction')).toBeDisabled();
+  expect(screen.getByTestId('receipt-subtotal')).toHaveTextContent('₱1,701');
+  await fireEvent.changeText(screen.getByTestId('item-cost-1'), '430');
+  await waitFor(() => expect(screen.getByTestId('sync-transaction')).toBeEnabled());
+
+  await user.press(screen.getByTestId('sync-transaction'));
+  await waitFor(() =>
+    expect(alert).toHaveBeenCalledWith('Synced', expect.any(String), expect.any(Array)),
+  );
+  const [[, sync]] = requestsTo(fetch, '/settle-up/transactions/');
+  const filed = bodyOf(sync) as {
+    total_amount: number;
+    user_receipt_items: { member_id: string; cost: number }[];
+  };
+  expect(filed.total_amount).toBe(1829.02);
+  expect(filed.user_receipt_items.map(({ member_id }) => member_id)).toEqual(['aya', 'ren']);
+  expect(filed.user_receipt_items[0].cost).toBeCloseTo(688.57, 9);
+  expect(filed.user_receipt_items[1].cost).toBeCloseTo(1140.45, 9);
 });

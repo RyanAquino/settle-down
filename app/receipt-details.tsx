@@ -32,6 +32,8 @@ import ReceiptSharePreview from '@/components/receipt-share-preview';
 
 import {
   applyAllocation,
+  chargeShares,
+  costFromRowPrice,
   currencySymbol,
   formatMoney,
   groupsSchema,
@@ -41,6 +43,7 @@ import {
   parseReceiptAmount,
   printedPrice,
   receiptTotals,
+  rowPrice,
   splitReceipt,
   type ItemAssignment,
   type ReceiptAdjustment,
@@ -251,6 +254,14 @@ function ReceiptEditor({
   const pending = edits.adjustments !== undefined && edits.allocation === undefined;
   // Until a person settles the deductions there are no costs to split.
   const reviewing = pending || needsReview(current);
+  // Each line's share of the charges, which its row leaves out: the rows show
+  // the printed prices and the summary shows the charges on their own line.
+  const charges = useMemo(
+    () => (reviewing ? new Map<number, number>() : chargeShares(current.adjustments)),
+    [reviewing, current.adjustments],
+  );
+  // The backend reports the decimal places whenever it allocated charges.
+  const places = current.decimal_places ?? 2;
   const editableItems = useMemo(
     () =>
       [...current.receipt_items]
@@ -258,9 +269,17 @@ function ReceiptEditor({
         .map((item) =>
           costInputs[item.item_order] === undefined
             ? item
-            : { ...item, cost: parseReceiptAmount(costInputs[item.item_order]) },
+            : {
+                ...item,
+                cost: costFromRowPrice(
+                  parseReceiptAmount(costInputs[item.item_order]),
+                  item,
+                  charges,
+                  places,
+                ),
+              },
         ),
-    [current.receipt_items, costInputs],
+    [current.receipt_items, costInputs, charges, places],
   );
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const reminderTarget = useRef<ComponentRef<typeof View>>(null);
@@ -555,6 +574,10 @@ function ReceiptEditor({
   const amountsValid = Number.isFinite(subtotal) && Number.isFinite(editableTaxPercentage);
   const total = getTotal();
   const balance = reconcileReceipt(editableItems, editableTaxPercentage, total);
+  const chargesTotal = Number(
+    [...charges.values()].reduce((sum, share) => sum + share, 0).toFixed(places),
+  );
+  const shownSubtotal = balance?.subtotal ?? subtotal;
   const taxIncluded = balance?.taxAmount === 0 && editableTaxPercentage > 0;
   const receiptPhoto = photoUri || shopInfo.receipt_image_url;
   const currency = edits.group?.currency ?? null;
@@ -794,7 +817,9 @@ function ReceiptEditor({
                         style={styles.priceInput}
                         testID={`item-cost-${item.item_order}`}
                         accessibilityLabel={`Cost of ${item.english_name || item.japanese_name}`}
-                        value={costInputs[item.item_order] ?? item.cost.toString()}
+                        value={
+                          costInputs[item.item_order] ?? rowPrice(item, charges, places).toString()
+                        }
                         onChangeText={(t) => updateItemCost(item.item_order, t)}
                         keyboardType="decimal-pad"
                         selectTextOnFocus
@@ -806,8 +831,8 @@ function ReceiptEditor({
                 </View>
                 {item.discount > 0 && !reviewing && (
                   <Text style={styles.itemSavings}>
-                    {formatMoney(item.cost, currency)} paid · {formatMoney(item.discount, currency)}{' '}
-                    saved
+                    {formatMoney(rowPrice(item, charges, places), currency)} paid ·{' '}
+                    {formatMoney(item.discount, currency)} saved
                   </Text>
                 )}
 
@@ -934,10 +959,25 @@ function ReceiptEditor({
             style={styles.summaryLine}
           >
             <Text style={styles.summaryLabel}>Subtotal</Text>
-            <Text style={styles.summaryValue}>
-              {reviewing ? '—' : formatMoney(balance?.subtotal ?? subtotal, currency)}
+            <Text testID="receipt-subtotal" style={styles.summaryValue}>
+              {reviewing
+                ? '—'
+                : formatMoney(
+                    charges.size > 0
+                      ? Number((shownSubtotal - chargesTotal).toFixed(places))
+                      : shownSubtotal,
+                    currency,
+                  )}
             </Text>
           </View>
+          {charges.size > 0 && (
+            <View style={styles.summaryLine}>
+              <Text style={styles.summaryLabel}>Charges</Text>
+              <Text testID="receipt-charges" style={styles.summaryValue}>
+                {formatMoney(chargesTotal, currency)}
+              </Text>
+            </View>
+          )}
           <View style={styles.summaryLine}>
             <Text style={styles.summaryLabel}>{taxIncluded ? 'Tax included' : 'Tax'}</Text>
             <View style={styles.taxRight}>
@@ -1072,7 +1112,7 @@ function ReceiptEditor({
       {splitItem && (
         <ItemSplitEditor
           key={splitItem.item_order}
-          item={splitItem}
+          item={{ ...splitItem, cost: rowPrice(splitItem, charges, places) }}
           users={groupUsers}
           currency={currency}
           initial={typeof splitAssignment === 'object' ? splitAssignment : undefined}
@@ -1086,7 +1126,14 @@ function ReceiptEditor({
 
       {showShares && canPreview && balance && (
         <ReceiptSharePreview
-          shares={previewReceipt(editableItems, userSelections, groupUsers, currency, balance)}
+          shares={previewReceipt(
+            editableItems,
+            userSelections,
+            groupUsers,
+            currency,
+            balance,
+            charges,
+          )}
           total={total}
           currency={currency}
           title={shopInfo.en_shop_name || shopInfo.jp_shop_name || 'Receipt'}
