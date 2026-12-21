@@ -77,3 +77,46 @@ test('quantity previews use the same rounded line allocations as sync', () => {
     { user: { id: 'ren' }, lines: [{ portion: '×2', amount: 6.67 }], taxAmount: 0.67, total: 7.34 },
   ]);
 });
+
+test('previews show lines at their printed prices with each share of the charges apart', () => {
+  const users = [
+    { id: 'aya', name: 'Aya' },
+    { id: 'ren', name: 'Ren' },
+    { id: 'kei', name: 'Kei' },
+  ];
+  // 100.00 and 50.00 printed, then a 10.00 charge spread as 6.67 and 3.33.
+  const items = [
+    { ...item, cost: 106.67, list_price: 100 },
+    { ...item, item_order: 2, english_name: 'Beer', cost: 53.33, list_price: 50 },
+  ];
+  const charges = new Map([
+    [1, 6.67],
+    [2, 3.33],
+  ]);
+  const result = previewReceipt(
+    items,
+    { 1: 'aya', 2: 'shared' },
+    users,
+    'USD',
+    { subtotal: 160, taxAmount: 0, total: 160 },
+    charges,
+  );
+
+  expect(result).toMatchObject([
+    {
+      user: { id: 'aya' },
+      lines: [
+        { name: 'Gyoza', amount: 100 },
+        { name: 'Beer', amount: 16.67 },
+      ],
+      charges: 7.78,
+      total: 124.45,
+    },
+    { user: { id: 'ren' }, lines: [{ name: 'Beer', amount: 16.67 }], charges: 1.11, total: 17.78 },
+    { user: { id: 'kei' }, lines: [{ name: 'Beer', amount: 16.67 }], charges: 1.11, total: 17.77 },
+  ]);
+  for (const share of result) {
+    const lines = share.lines.reduce((sum, line) => sum + line.amount, 0);
+    expect(lines + share.charges + share.taxAmount + share.rounding).toBeCloseTo(share.total, 9);
+  }
+});

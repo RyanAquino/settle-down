@@ -67,21 +67,32 @@ export async function scanReconciledReceipt(read: () => Promise<unknown>, onRetr
 
 type PreviewLine = { id: number; name: string; portion?: string; amount: number };
 
+// Each person's lines at the prices their rows show, with their share of the
+// receipt's charges (by item_order, see `chargeShares`) apart. The estimate
+// itself weighs each person by what their lines cost, charges included.
 export function previewReceipt(
   items: ReceiptItem[],
   assignments: Record<number, ItemAssignment>,
   users: GroupUser[],
   currency: string | null,
   balance: ReceiptBalance,
+  charges = new Map<number, number>(),
 ) {
   const lines = new Map<string, PreviewLine[]>();
+  const weights = new Map<string, number>();
+  const memberCharges = new Map<string, number>();
+  const add = (sums: Map<string, number>, memberId: string, amount: number) =>
+    sums.set(memberId, (sums.get(memberId) ?? 0) + amount);
   const digits = moneyDigits(currency);
   const round = (amount: number) => Number(amount.toFixed(digits));
 
   for (const item of items) {
     const assignment = assignments[item.item_order];
+    const share = charges.get(item.item_order) ?? 0;
     const portions = itemPortions(item, assignment, currency, users);
-    for (const { memberId, cost, units } of portions) {
+    const prices = itemPortions({ ...item, cost: item.cost - share }, assignment, currency, users);
+    const shares = itemPortions({ ...item, cost: share }, assignment, currency, users);
+    portions.forEach(({ memberId, cost, units }, index) => {
       const portion = units
         ? `×${units}`
         : portions.length > 1
@@ -91,35 +102,40 @@ export function previewReceipt(
         id: item.item_order,
         name: item.english_name || item.japanese_name,
         portion,
-        amount: cost,
+        amount: prices[index].cost,
       };
       const memberLines = lines.get(memberId);
       if (memberLines) memberLines.push(line);
       else lines.set(memberId, [line]);
-    }
+      add(weights, memberId, cost);
+      add(memberCharges, memberId, shares[index].cost);
+    });
   }
 
   const participants = users.flatMap((user) => {
     const memberLines = lines.get(user.id);
     return memberLines ? [{ user, lines: memberLines }] : [];
   });
-  const weights = participants.map(({ lines }) =>
-    lines.reduce((sum, line) => sum + line.amount, 0),
-  );
   // Group-wide shared items retain their full-precision proportions. Round the
   // estimate against the scanned total, as Settle Up receives that total and weights.
-  const totals = allocateMoney(balance.total, weights, currency);
+  const totals = allocateMoney(
+    balance.total,
+    participants.map(({ user }) => weights.get(user.id) ?? 0),
+    currency,
+  );
   const taxes = allocateMoney(balance.taxAmount, totals, currency);
 
   return participants.map(({ user, lines }, index) => {
     const amounts = lines.map((line) => ({ ...line, amount: round(line.amount) }));
     const shownSubtotal = amounts.reduce((sum, line) => sum + line.amount, 0);
+    const chargeShare = round(memberCharges.get(user.id) ?? 0);
     return {
       user,
       lines: amounts,
+      charges: chargeShare,
       total: totals[index],
       taxAmount: taxes[index],
-      rounding: round(totals[index] - taxes[index] - shownSubtotal),
+      rounding: round(totals[index] - taxes[index] - shownSubtotal - chargeShare),
     };
   });
 }

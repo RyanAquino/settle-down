@@ -226,6 +226,39 @@ export const currencySymbol = (currency: string | null) =>
 // own discount.
 export const printedPrice = (item: ReceiptItem) => item.list_price ?? item.cost;
 
+// Each line's share of the receipt's charges (a service charge, say), by
+// item_order, as the backend allocated them. A line shows its price before the
+// charges, as the receipt prints it, while its `cost`, which is what gets split,
+// includes them.
+export function chargeShares(adjustments: ReceiptAdjustment[] = []) {
+  const shares = new Map<number, number>();
+  for (const { kind, allocations } of adjustments) {
+    if (kind !== 'surcharge') continue;
+    for (const { item_order, amount } of allocations)
+      shares.set(item_order, (shares.get(item_order) ?? 0) + amount);
+  }
+  return shares;
+}
+
+// The price a line's row shows: its cost less its share of the charges, in the
+// receipt's minor unit (`places` decimals).
+export function rowPrice(item: ReceiptItem, charges: Map<number, number>, places: number) {
+  const share = charges.get(item.item_order);
+  return share === undefined ? item.cost : Number((item.cost - share).toFixed(places));
+}
+
+// A line's cost from the price typed into its row: the price plus the line's
+// share of the charges, in the receipt's minor unit.
+export function costFromRowPrice(
+  price: number,
+  item: ReceiptItem,
+  charges: Map<number, number>,
+  places: number,
+) {
+  const share = charges.get(item.item_order);
+  return share === undefined ? price : Number((price + share).toFixed(places));
+}
+
 // Whether a receipt still needs a person before it can be split: the backend
 // could not reconcile it, or deductions were edited and not recalculated yet.
 export const needsReview = (receipt: ReceiptData) =>
